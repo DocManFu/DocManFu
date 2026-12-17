@@ -9,7 +9,7 @@ x-image: &image ghcr.io/docmanfu/docmanfu:${DOCMANFU_VERSION:-latest}
 
 services:
   db:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     environment:
       POSTGRES_USER: docmanfu
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}

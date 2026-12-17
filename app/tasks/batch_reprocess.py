@@ -205,7 +205,7 @@ def batch_reprocess_task(
             publish_progress(current_name=doc_name, status=f"Processing: {doc_name}")
 
             abs_path = Path(settings.UPLOAD_DIR) / doc.file_path
-            if not abs_path.exists():
+            if job_type in ("ocr", "ai") and not abs_path.exists():
                 stats["skipped"] += 1
                 stats["processed"] += 1
                 stats["errors"].append(
@@ -221,6 +221,12 @@ def batch_reprocess_task(
                     _run_ocr(db, doc, abs_path, task_id=task_id)
                 elif job_type == "ai":
                     _run_ai_analysis(db, doc)
+                elif job_type == "embeddings":
+                    from app.core.embeddings import index_document_chunks
+
+                    index_document_chunks(db, doc.id)
+                elif job_type == "search_index":
+                    update_search_vector(db, doc.id)
 
                 stats["succeeded"] += 1
             except _SkipDocument:

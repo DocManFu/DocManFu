@@ -2,7 +2,9 @@
 	import { showShortcutsHelp } from '$lib/stores/shortcuts.js';
 
 	const shortcuts = [
-		{ keys: ['/'], description: 'Focus search' },
+		{ keys: ['⌘/Ctrl', 'K'], description: 'Open Quick Search palette' },
+		{ keys: ['/'], description: 'Open Quick Search palette' },
+		{ keys: ['⌘/Ctrl', 'F'], description: 'Find inside open PDF' },
 		{ keys: ['?'], description: 'Toggle this help' },
 		{ keys: ['Esc'], description: 'Blur / close' },
 		{ keys: ['j'], description: 'Next document' },

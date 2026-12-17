@@ -151,7 +151,9 @@
 				? reprocessStats.no_text
 				: selectedFilter === 'no_ai'
 					? reprocessStats.no_ai
-					: reprocessStats.total
+					: selectedFilter === 'no_embeddings'
+						? (reprocessStats.no_embeddings ?? 0)
+						: reprocessStats.total
 			: 0,
 	);
 
@@ -159,6 +161,10 @@
 	$effect(() => {
 		if (selectedJobType === 'ai') {
 			selectedFilter = 'no_ai';
+		} else if (selectedJobType === 'embeddings') {
+			selectedFilter = 'no_embeddings';
+		} else if (selectedJobType === 'search_index') {
+			selectedFilter = 'all';
 		} else {
 			selectedFilter = 'no_text';
 		}
@@ -204,7 +210,7 @@
 
 	<!-- Stats cards -->
 	{#if reprocessStats}
-		<div class="grid grid-cols-2 sm:grid-cols-4 gap-4 mb-8">
+		<div class="grid grid-cols-2 sm:grid-cols-5 gap-4 mb-8">
 			<div
 				class="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4 text-center"
 			>
@@ -230,7 +236,7 @@
 			<div
 				class="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4 text-center"
 			>
-				<p class="text-2xl font-bold text-purple-600 dark:text-purple-400">
+				<p class="text-2xl font-bold text-sky-600 dark:text-sky-400">
 					{reprocessStats.no_ai}
 				</p>
 				<p class="text-sm text-gray-500 dark:text-gray-400">Ready for AI</p>
@@ -239,6 +245,14 @@
 						+{reprocessStats.no_ai_needs_ocr} need OCR first
 					</p>
 				{/if}
+			</div>
+			<div
+				class="bg-white dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700 p-4 text-center"
+			>
+				<p class="text-2xl font-bold text-brand-600 dark:text-brand-400">
+					{reprocessStats.embedded ?? 0}
+				</p>
+				<p class="text-sm text-gray-500 dark:text-gray-400">Embedded</p>
 			</div>
 		</div>
 	{/if}
@@ -342,6 +356,8 @@
 					>
 						<option value="ocr">OCR / Text Extraction</option>
 						<option value="ai">AI Analysis</option>
+						<option value="embeddings">Semantic Search Embeddings</option>
+						<option value="search_index">Rebuild Weighted Search Index</option>
 					</select>
 				</div>
 				<div>
@@ -358,8 +374,12 @@
 						{#if selectedJobType === 'ocr'}
 							<option value="no_text">Missing text only ({reprocessStats?.no_text ?? '...'})</option
 							>
-						{:else}
+						{:else if selectedJobType === 'ai'}
 							<option value="no_ai">Missing AI analysis ({reprocessStats?.no_ai ?? '...'})</option>
+						{:else if selectedJobType === 'embeddings'}
+							<option value="no_embeddings"
+								>Missing embeddings ({reprocessStats?.no_embeddings ?? '...'})</option
+							>
 						{/if}
 					</select>
 				</div>
@@ -387,6 +407,17 @@
 					<p>
 						<strong>OCR / Text Extraction</strong> — Extracts embedded text from PDFs (instant) and runs
 						Tesseract OCR on scanned PDFs and images. Makes documents searchable.
+					</p>
+				{:else if selectedJobType === 'embeddings'}
+					<p>
+						<strong>Semantic Search Embeddings</strong> — Chunks and embeds documents into pgvector so
+						hybrid semantic search, related documents, and archive Q&A can match by meaning. Requires
+						OpenAI or Ollama embeddings in Settings.
+					</p>
+				{:else if selectedJobType === 'search_index'}
+					<p>
+						<strong>Rebuild Weighted Search Index</strong> — Recomputes weighted full-text search vectors
+						(titles, companies, tags, notes, account numbers, and OCR text) across your library.
 					</p>
 				{:else}
 					<p>

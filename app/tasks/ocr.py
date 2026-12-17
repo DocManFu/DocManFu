@@ -112,6 +112,10 @@ def process_ocr(self, job_id: str, document_id: str):
         # --- Chain: dispatch AI analysis if provider is configured ---
         if settings.AI_PROVIDER.lower() not in ("none", ""):
             _dispatch_ai_analysis(db, document_id)
+        else:
+            from app.tasks.embeddings import dispatch_embeddings_if_configured
+
+            dispatch_embeddings_if_configured(document_id)
 
     except Exception:
         db.rollback()

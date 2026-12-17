@@ -7,6 +7,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.auth import get_current_user, require_write_access
+from app.core.search import update_search_vectors
 from app.db.deps import get_db
 from app.models.tag import Tag, document_tags
 from app.models.user import User
@@ -111,6 +112,7 @@ def update_tag(
     if not tag:
         raise HTTPException(status_code=404, detail="Tag not found")
 
+    name_changed = False
     if req.name is not None and req.name != tag.name:
         conflict = (
             db.query(Tag).filter(Tag.name == req.name, Tag.user_id == user.id).first()
@@ -118,11 +120,20 @@ def update_tag(
         if conflict:
             raise HTTPException(status_code=409, detail="Tag name already in use")
         tag.name = req.name
+        name_changed = True
 
     if req.color is not None:
         tag.color = req.color
 
     db.commit()
+    if name_changed:
+        doc_ids = [
+            r[0]
+            for r in db.execute(
+                document_tags.select().where(document_tags.c.tag_id == tag_id)
+            ).fetchall()
+        ]
+        update_search_vectors(db, doc_ids)
     db.refresh(tag)
     return tag
 
@@ -142,9 +153,16 @@ def delete_tag(
         raise HTTPException(status_code=404, detail="Tag not found")
 
     # Remove associations
+    affected_docs = [
+        r[0]
+        for r in db.execute(
+            document_tags.select().where(document_tags.c.tag_id == tag_id)
+        ).fetchall()
+    ]
     db.execute(document_tags.delete().where(document_tags.c.tag_id == tag_id))
     db.delete(tag)
     db.commit()
+    update_search_vectors(db, affected_docs)
     return {"detail": "Tag deleted"}
 
 
@@ -162,6 +180,7 @@ def merge_tags(
     if not target:
         raise HTTPException(status_code=404, detail="Target tag not found")
 
+    affected_docs: set = set()
     for source_id in req.source_tag_ids:
         if source_id == req.target_tag_id:
             continue
@@ -189,6 +208,7 @@ def merge_tags(
 
         for row in source_docs:
             doc_id = row[0]
+            affected_docs.add(doc_id)
             if doc_id not in existing:
                 db.execute(
                     document_tags.insert().values(
@@ -201,4 +221,5 @@ def merge_tags(
         db.delete(source)
 
     db.commit()
+    update_search_vectors(db, list(affected_docs))
     return {"detail": f"Merged {len(req.source_tag_ids)} tags into '{target.name}'"}

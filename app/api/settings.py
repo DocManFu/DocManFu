@@ -24,6 +24,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/admin/settings", tags=["settings"])
 
 _VALID_PROVIDERS = {"none", "openai", "anthropic", "nous", "ollama"}
+_VALID_EMBEDDING_PROVIDERS = {"", "none", "openai", "ollama"}
 
 
 # --- Schemas ---
@@ -39,6 +40,8 @@ class AISettingsUpdate(BaseModel):
     ai_max_pages: int | None = None
     ai_vision_dpi: int | None = None
     ai_vision_model: str | None = None
+    ai_embedding_provider: str | None = None
+    ai_embedding_model: str | None = None
 
 
 class TestConnectionRequest(BaseModel):
@@ -103,6 +106,15 @@ def update_ai_settings(
 
     if "ai_vision_dpi" in data and data["ai_vision_dpi"] < 72:
         raise HTTPException(status_code=400, detail="ai_vision_dpi must be at least 72")
+
+    if (
+        "ai_embedding_provider" in data
+        and data["ai_embedding_provider"] not in _VALID_EMBEDDING_PROVIDERS
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid embedding provider. Must be one of: auto (empty), none, openai, ollama",
+        )
 
     set_ai_settings(db, data)
     logger.info("Admin '%s' updated AI settings", admin.username)

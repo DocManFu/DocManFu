@@ -10,18 +10,37 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
-from sqlalchemy import and_, case, func, literal_column, not_, or_, text
+from sqlalchemy import Numeric, and_, case, cast, func, literal_column, not_, or_, text
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.ai_search import (
+    ask_archive,
+    is_ai_chat_configured,
+    translate_natural_query,
+)
 from app.core.auth import get_current_user, require_write_access
 from app.core.config import settings
-from app.core.search import update_search_vector
+from app.core.embeddings import (
+    embed_texts,
+    find_related_documents,
+    has_embedded_chunks,
+    reciprocal_rank_fusion,
+    resolve_embedding_config,
+    semantic_search_chunks,
+)
+from app.core.search import (
+    has_pg_extension,
+    update_search_vector,
+    update_search_vectors,
+)
 from app.core.search_query import (
     Term,
     normalize_type,
+    parse_amount,
     parse_period,
     parse_query,
     parse_relative,
+    split_term_values,
 )
 from app.core.settings_service import get_setting
 from app.db.deps import get_db
@@ -118,6 +137,10 @@ class SearchResultItem(BaseModel):
     processed_date: datetime | None
     tags: list[TagResponse]
     headline: str | None = None
+    title_headline: str | None = None
+    matched_in: list[str] = []
+    company: str | None = None
+    amount: str | None = None
     rank: float = 0.0
     document_date: str | None = None  # AI-extracted date, else upload date
 
@@ -141,6 +164,7 @@ class SearchFacets(BaseModel):
     types: list[FacetValue]
     tags: list[FacetValue]
     years: list[FacetValue]
+    companies: list[FacetValue] = []
 
 
 class SearchPaginatedResponse(BaseModel):
@@ -151,6 +175,59 @@ class SearchPaginatedResponse(BaseModel):
     terms: list[SearchTerm] = []
     errors: list[str] = []
     facets: SearchFacets | None = None
+    fuzzy_fallback: bool = False
+    did_you_mean: str | None = None
+    search_mode: str = "keyword"
+    semantic_available: bool = False
+    ai_available: bool = False
+
+
+class SearchSuggestionsResponse(BaseModel):
+    companies: list[str]
+    tags: list[str]
+    ai_available: bool
+    semantic_available: bool
+
+
+class TranslateQueryRequest(BaseModel):
+    text: str
+
+
+class TranslateQueryResponse(BaseModel):
+    query: str
+    explanation: str
+
+
+class AskArchiveRequest(BaseModel):
+    question: str
+    filter_q: str | None = None
+
+
+class ArchiveCitation(BaseModel):
+    index: int
+    document_id: UUID
+    title: str
+    document_date: str | None = None
+    company: str | None = None
+    page_number: int | None = None
+    excerpt: str
+
+
+class AskArchiveResponse(BaseModel):
+    answer: str
+    citations: list[ArchiveCitation]
+
+
+class RelatedDocumentItem(BaseModel):
+    id: UUID
+    original_name: str
+    ai_generated_name: str | None
+    document_type: str | None
+    document_date: str | None = None
+    company: str | None = None
+    score: float
+    reason: str
+    tags: list[TagResponse] = []
 
 
 class UploadResponse(BaseModel):
@@ -221,6 +298,19 @@ _doc_date = case(
     ),
     else_=func.to_char(Document.upload_date, "YYYY-MM-DD"),
 )
+_upload_date_str = func.to_char(Document.upload_date, "YYYY-MM-DD")
+
+# Parsed numeric amount from ai_metadata->>'amount' (e.g. "$1,234.50" -> 1234.50)
+_clean_amount = func.regexp_replace(
+    func.coalesce(Document.ai_metadata["amount"].astext, ""),
+    r"[^0-9.-]",
+    "",
+    "g",
+)
+_doc_amount = case(
+    (_clean_amount.op("~")(r"^-?\d+(\.\d+)?$"), cast(_clean_amount, Numeric)),
+    else_=None,
+)
 
 
 def _utf16_len(value: str) -> int:
@@ -237,14 +327,15 @@ def _ilike(column, value: str):
     return func.coalesce(column, "").ilike(_like(value), escape="\\")
 
 
-def _term_condition(term: Term):
-    key, value = term.key, term.value
+def _single_term_condition(key: str, value: str):
     lowered = value.lower()
     if key == "title":
         return or_(
             _ilike(Document.original_name, value),
             _ilike(Document.ai_generated_name, value),
         )
+    if key == "filename":
+        return _ilike(Document.original_name, value)
     if key == "ocr":
         return _ilike(Document.content_text, value)
     if key == "tag":
@@ -253,6 +344,8 @@ def _term_condition(term: Term):
         return Document.document_type == normalize_type(value)
     if key == "company":
         return _ilike(Document.ai_metadata["company"].astext, value)
+    if key == "account":
+        return _ilike(Document.ai_metadata["account_number"].astext, value)
     if key == "notes":
         return _ilike(Document.notes, value)
     if key == "is":
@@ -275,8 +368,36 @@ def _term_condition(term: Term):
             return Document.document_type.isnot(None)
         if lowered == "due":
             return Document.bill_due_date.isnot(None)
+        if lowered == "amount":
+            return (
+                func.coalesce(func.trim(Document.ai_metadata["amount"].astext), "")
+                != ""
+            )
+        if lowered == "account":
+            return (
+                func.coalesce(
+                    func.trim(Document.ai_metadata["account_number"].astext), ""
+                )
+                != ""
+            )
         column = Document.notes if lowered == "notes" else Document.content_text
         return func.coalesce(func.trim(column), "") != ""
+    if key == "amount":
+        bounds = parse_amount(value)
+        clauses = [_doc_amount.isnot(None)]
+        if bounds.min_val is not None:
+            clauses.append(
+                _doc_amount >= bounds.min_val
+                if bounds.min_inclusive
+                else _doc_amount > bounds.min_val
+            )
+        if bounds.max_val is not None:
+            clauses.append(
+                _doc_amount <= bounds.max_val
+                if bounds.max_inclusive
+                else _doc_amount < bounds.max_val
+            )
+        return and_(*clauses)
     if key in ("after", "before", "date"):
         period = parse_period(value)
         if key == "after":
@@ -284,12 +405,214 @@ def _term_condition(term: Term):
         if key == "before":
             return _doc_date < period.start
         return and_(_doc_date >= period.start, _doc_date < period.end)
+    if key in ("uploaded", "uploaded_after", "uploaded_before"):
+        period = parse_period(value)
+        if key == "uploaded_after":
+            return _upload_date_str >= period.start
+        if key == "uploaded_before":
+            return _upload_date_str < period.start
+        return and_(_upload_date_str >= period.start, _upload_date_str < period.end)
+    if key in ("due", "due_before", "due_after"):
+        period = parse_period(value)
+        if period:
+            if key == "due_after":
+                return Document.bill_due_date >= period.start_date
+            if key == "due_before":
+                return Document.bill_due_date < period.start_date
+            return and_(
+                Document.bill_due_date >= period.start_date,
+                Document.bill_due_date < period.end_date,
+            )
+        rel_date = parse_relative(value, future=True)
+        if key == "due_before":
+            return and_(
+                Document.bill_due_date.isnot(None),
+                Document.bill_due_date <= rel_date,
+            )
+        if key == "due_after":
+            return Document.bill_due_date >= rel_date
+        return Document.bill_due_date == rel_date
     cutoff = parse_relative(value).isoformat()  # newer_than / older_than
     return _doc_date >= cutoff if key == "newer_than" else _doc_date < cutoff
 
 
+def _term_condition(term: Term):
+    values = split_term_values(term)
+    if len(values) == 1:
+        return _single_term_condition(term.key, values[0])
+    return or_(*[_single_term_condition(term.key, v) for v in values])
+
+
+def _build_tsquery(raw_text: str):
+    """Build a Postgres tsquery combining websearch syntax with prefix matching."""
+    base = func.websearch_to_tsquery("english", raw_text)
+    # Only add prefix matching for simple bare-word queries (no quotes, OR, or -exclude)
+    if (
+        '"' not in raw_text
+        and "-" not in raw_text
+        and not re.search(r"\bOR\b", raw_text)
+    ):
+        tokens = re.findall(r"[A-Za-z0-9]+", raw_text)
+        if tokens and len(tokens[-1]) >= 2:
+            prefix_expr = " & ".join(
+                [*tokens[:-1], f"{tokens[-1]}:*"]
+                if len(tokens) > 1
+                else [f"{tokens[0]}:*"]
+            )
+            return base.op("||")(func.to_tsquery("english", prefix_expr))
+    return base
+
+
+def _extract_highlight_terms(parsed) -> list[str]:
+    """Words to highlight in titles/notes/matched-field badges."""
+    words: list[str] = []
+    if parsed.text:
+        for tok in re.findall(r'-?"[^"]*"|\S+', parsed.text):
+            if tok.startswith("-") or tok == "OR":
+                continue
+            cleaned = tok.strip('"').strip()
+            if len(cleaned) >= 2:
+                words.append(cleaned)
+    for t in parsed.terms:
+        if not t.negated and t.key in ("title", "ocr", "notes", "company", "account"):
+            for v in split_term_values(t):
+                if len(v) >= 2:
+                    words.append(v)
+    # Deduplicate preserving order
+    seen: set[str] = set()
+    unique: list[str] = []
+    for w in words:
+        lw = w.lower()
+        if lw not in seen:
+            seen.add(lw)
+            unique.append(w)
+    return unique
+
+
+def _highlight_plain(value: str | None, words: list[str]) -> tuple[str | None, bool]:
+    """Wrap case-insensitive matches in <mark>...</mark>. Returns (highlighted, matched)."""
+    if not value or not words:
+        return None, False
+    pattern = re.compile(
+        "|".join(re.escape(w) for w in sorted(words, key=len, reverse=True)),
+        re.IGNORECASE,
+    )
+    if not pattern.search(value):
+        return None, False
+    return pattern.sub(lambda m: f"<mark>{m.group(0)}</mark>", value), True
+
+
+def _detect_matched_fields(
+    doc: Document,
+    words: list[str],
+    parsed,
+    content_has_mark: bool,
+) -> list[str]:
+    """Identify which document fields matched the search query."""
+    matched: list[str] = []
+    meta = doc.ai_metadata or {}
+    title = f"{doc.ai_generated_name or ''} {doc.original_name or ''}".lower()
+    company = (meta.get("company") or "").lower()
+    notes = (doc.notes or "").lower()
+    tags_joined = " ".join(t.name.lower() for t in (doc.tags or []))
+    account = (meta.get("account_number") or "").lower()
+
+    lower_words = [w.lower() for w in words if len(w) >= 2]
+    if any(w in title for w in lower_words) or any(
+        t.key in ("title", "filename") and not t.negated for t in parsed.terms
+    ):
+        matched.append("title")
+    if (company and any(w in company for w in lower_words)) or any(
+        t.key == "company" and not t.negated for t in parsed.terms
+    ):
+        matched.append("company")
+    if (tags_joined and any(w in tags_joined for w in lower_words)) or any(
+        t.key == "tag" and not t.negated for t in parsed.terms
+    ):
+        matched.append("tags")
+    if (notes and any(w in notes for w in lower_words)) or any(
+        t.key == "notes" and not t.negated for t in parsed.terms
+    ):
+        matched.append("notes")
+    if account and (
+        any(w in account for w in lower_words)
+        or any(t.key == "account" and not t.negated for t in parsed.terms)
+    ):
+        matched.append("account")
+    if content_has_mark or any(t.key == "ocr" and not t.negated for t in parsed.terms):
+        matched.append("content")
+    return matched
+
+
+def _find_did_you_mean(db: Session, user: User, raw_text: str) -> str | None:
+    """Suggest a spelling correction from the user's corpus via pg_trgm similarity."""
+    tokens = [t for t in re.findall(r"[A-Za-z0-9]{3,}", raw_text) if t.upper() != "OR"]
+    if not tokens:
+        return None
+
+    user_filter = "" if user.role == "admin" else "AND d.user_id = :user_id"
+    params: dict = {}
+    if user.role != "admin":
+        params["user_id"] = str(user.id)
+
+    # Pull distinct candidate vocabulary from titles, companies, tags and search lexemes
+    changed = False
+    corrected: list[str] = []
+    for tok in tokens[:5]:
+        low = tok.lower()
+        # If the token already matches something in FTS, keep it
+        exists_q = db.query(Document.id).filter(
+            Document.deleted_at.is_(None),
+            Document.search_vector.op("@@")(func.plainto_tsquery("english", tok)),
+        )
+        if user.role != "admin":
+            exists_q = exists_q.filter(Document.user_id == user.id)
+        if exists_q.first() is not None:
+            corrected.append(tok)
+            continue
+
+        row = db.execute(
+            text(
+                f"""
+                WITH vocab AS (
+                    SELECT DISTINCT word FROM (
+                        SELECT unnest(regexp_split_to_array(
+                            coalesce(d.ai_generated_name, '') || ' ' ||
+                            coalesce(d.original_name, '') || ' ' ||
+                            coalesce(d.ai_metadata->>'company', ''),
+                            '[^A-Za-z0-9]+'
+                        )) AS word
+                        FROM documents d
+                        WHERE d.deleted_at IS NULL {user_filter}
+                        UNION
+                        SELECT t.name AS word
+                        FROM tags t
+                        JOIN document_tags dt ON dt.tag_id = t.id
+                        JOIN documents d ON d.id = dt.document_id
+                        WHERE d.deleted_at IS NULL {user_filter}
+                    ) s
+                    WHERE length(word) >= 3
+                )
+                SELECT word, similarity(lower(word), :tok) AS sim
+                FROM vocab
+                WHERE similarity(lower(word), :tok) >= 0.4
+                ORDER BY sim DESC, length(word) ASC
+                LIMIT 1
+                """
+            ),
+            {**params, "tok": low},
+        ).first()
+        if row and row[0].lower() != low:
+            corrected.append(row[0].lower())
+            changed = True
+        else:
+            corrected.append(tok)
+
+    return " ".join(corrected) if changed else None
+
+
 def _facets(db: Session, ids) -> SearchFacets:
-    """Counts by type, tag and year over the full (unpaginated) result set."""
+    """Counts by type, tag, year and company over the full (unpaginated) result set."""
     types = (
         db.query(Document.document_type, func.count())
         .filter(Document.id.in_(ids), Document.document_type.isnot(None))
@@ -316,53 +639,36 @@ def _facets(db: Session, ids) -> SearchFacets:
         .order_by(year.desc())
         .all()
     )
+    company_col = func.trim(Document.ai_metadata["company"].astext)
+    companies = (
+        db.query(company_col, func.count())
+        .filter(
+            Document.id.in_(ids),
+            company_col.isnot(None),
+            company_col != "",
+        )
+        .group_by(company_col)
+        .order_by(func.count().desc(), company_col.asc())
+        .limit(12)
+        .all()
+    )
     return SearchFacets(
         types=[FacetValue(value=v, count=c) for v, c in types],
         tags=[FacetValue(value=v, count=c) for v, c in tags],
         years=[FacetValue(value=v, count=c) for v, c in years],
+        companies=[FacetValue(value=v, count=c) for v, c in companies],
     )
 
 
-@router.get("/search", response_model=SearchPaginatedResponse)
-def search_documents(
-    q: str = Query(
-        ...,
-        min_length=1,
-        description=(
-            "Search query. Free text plus Gmail-style operators: title:, ocr:, "
-            "tag:, type:, company:, notes:, is:, has:, after:, before:, date:, "
-            "newer_than:, older_than:. Prefix with - to exclude; quote values "
-            'with spaces (title:"city newsletter").'
-        ),
-    ),
-    sort: str = Query(
-        "relevance", pattern="^(relevance|newest|oldest|name)$", description="Sort"
-    ),
-    document_type: str | None = Query(None),
-    tag: str | None = Query(
-        None, description="Filter by tag name (comma-separated for multiple)"
-    ),
-    untagged: bool = Query(False, description="Show only documents with no tags"),
-    untyped: bool = Query(
-        False, description="Show only documents with no document type"
-    ),
-    offset: int = Query(0, ge=0),
-    limit: int = Query(20, ge=1, le=100),
-    db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+def _apply_operator_filters(
+    query,
+    parsed,
+    document_type: str | None = None,
+    tag: str | None = None,
+    untagged: bool = False,
+    untyped: bool = False,
 ):
-    """Full-text + operator search with ranking, highlights and facet counts."""
-    parsed = parse_query(q)
-
-    query = db.query(Document).filter(Document.deleted_at.is_(None))
-    if user.role != "admin":
-        query = query.filter(Document.user_id == user.id)
-
-    ts_query = None
-    if parsed.text:
-        ts_query = func.websearch_to_tsquery("english", parsed.text)
-        query = query.filter(Document.search_vector.op("@@")(ts_query))
-
+    """Apply parsed operator terms and legacy filter params to a Document query."""
     for term in parsed.terms:
         condition = _term_condition(term)
         if term.negated:
@@ -381,34 +687,473 @@ def search_documents(
     if untyped:
         query = query.filter(Document.document_type.is_(None))
 
-    total = query.count()
-    facets = _facets(db, query.with_entities(Document.id).scalar_subquery())
+    return query
+
+
+@router.get("/search/suggestions", response_model=SearchSuggestionsResponse)
+def get_search_suggestions(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Return distinct companies, tags, and AI/semantic availability for search autocomplete."""
+    comp_col = func.trim(Document.ai_metadata["company"].astext)
+    comp_q = db.query(comp_col, func.count()).filter(
+        Document.deleted_at.is_(None),
+        comp_col.isnot(None),
+        comp_col != "",
+    )
+    if user.role != "admin":
+        comp_q = comp_q.filter(Document.user_id == user.id)
+    companies = [
+        row[0]
+        for row in comp_q.group_by(comp_col)
+        .order_by(func.count().desc(), comp_col.asc())
+        .limit(100)
+        .all()
+    ]
+
+    tag_q = db.query(Tag.name)
+    if user.role != "admin":
+        tag_q = tag_q.filter(Tag.user_id == user.id)
+    tags = sorted({row[0] for row in tag_q.all()}, key=str.lower)
+
+    embed_provider, embed_model, _ = resolve_embedding_config(db=db)
+    semantic_available = embed_provider != "none" and has_embedded_chunks(
+        db, model=embed_model
+    )
+
+    return SearchSuggestionsResponse(
+        companies=companies,
+        tags=tags,
+        ai_available=is_ai_chat_configured(db=db),
+        semantic_available=semantic_available,
+    )
+
+
+@router.post("/search/translate", response_model=TranslateQueryResponse)
+def translate_search_query(
+    req: TranslateQueryRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Translate a natural-language search description into DocManFu query operators."""
+    if not req.text.strip():
+        raise HTTPException(status_code=400, detail="Text is required")
+    if not is_ai_chat_configured(db=db):
+        raise HTTPException(
+            status_code=400,
+            detail="AI provider is not configured. Configure an AI provider in Admin Settings.",
+        )
+    try:
+        result = translate_natural_query(db, user, req.text)
+        return TranslateQueryResponse(**result)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.warning("Natural language query translation failed: %s", exc)
+        raise HTTPException(
+            status_code=502, detail=f"AI query translation failed: {exc}"
+        )
+
+
+@router.post("/search/ask", response_model=AskArchiveResponse)
+def ask_archive_endpoint(
+    req: AskArchiveRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Answer a question from the user's document archive with cited excerpts."""
+    if not req.question.strip():
+        raise HTTPException(status_code=400, detail="Question is required")
+    if not is_ai_chat_configured(db=db):
+        raise HTTPException(
+            status_code=400,
+            detail="AI provider is not configured. Configure an AI provider in Admin Settings.",
+        )
+
+    allowed_ids: list[UUID] | None = None
+    if req.filter_q and req.filter_q.strip():
+        parsed = parse_query(req.filter_q)
+        base_q = db.query(Document.id).filter(Document.deleted_at.is_(None))
+        if user.role != "admin":
+            base_q = base_q.filter(Document.user_id == user.id)
+        base_q = _apply_operator_filters(base_q, parsed)
+        allowed_ids = [r[0] for r in base_q.all()]
+
+    try:
+        result = ask_archive(db, user, req.question, allowed_doc_ids=allowed_ids)
+        return AskArchiveResponse(
+            answer=result["answer"],
+            citations=[ArchiveCitation(**c) for c in result["citations"]],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        logger.warning("Archive Q&A failed: %s", exc)
+        raise HTTPException(status_code=502, detail=f"AI answer failed: {exc}")
+
+
+@router.get("/search", response_model=SearchPaginatedResponse)
+def search_documents(
+    q: str = Query(
+        ...,
+        min_length=1,
+        description=(
+            "Search query. Free text plus Gmail-style operators: title:, ocr:, "
+            "tag:, type:, company:, notes:, amount:, account:, filename:, is:, "
+            "has:, after:, before:, date:, newer_than:, older_than:, due_before:, "
+            "due_after:, uploaded_after:, uploaded_before:. Prefix with - to exclude; "
+            "quote values with spaces; comma-separate for OR (type:bill,invoice)."
+        ),
+    ),
+    sort: str = Query(
+        "relevance", pattern="^(relevance|newest|oldest|name)$", description="Sort"
+    ),
+    mode: str = Query(
+        "hybrid",
+        pattern="^(hybrid|keyword|semantic)$",
+        description="Search mode: hybrid (FTS + semantic RRF), keyword, or semantic",
+    ),
+    document_type: str | None = Query(None),
+    tag: str | None = Query(
+        None, description="Filter by tag name (comma-separated for multiple)"
+    ),
+    untagged: bool = Query(False, description="Show only documents with no tags"),
+    untyped: bool = Query(
+        False, description="Show only documents with no document type"
+    ),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(20, ge=1, le=100),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Weighted FTS + pg_trgm fuzzy + optional pgvector hybrid RRF + operator search."""
+    parsed = parse_query(q)
+
+    base_query = db.query(Document).filter(Document.deleted_at.is_(None))
+    if user.role != "admin":
+        base_query = base_query.filter(Document.user_id == user.id)
+    base_query = _apply_operator_filters(
+        base_query,
+        parsed,
+        document_type=document_type,
+        tag=tag,
+        untagged=untagged,
+        untyped=untyped,
+    )
+
+    embed_provider, embed_model, embed_cfg = resolve_embedding_config(db=db)
+    semantic_available = embed_provider != "none" and has_embedded_chunks(
+        db, model=embed_model
+    )
+    ai_available = is_ai_chat_configured(db=db)
+
+    ts_query = _build_tsquery(parsed.text) if parsed.text else None
+    highlight_words = _extract_highlight_terms(parsed)
 
     # Highlight free-text and ocr: matches in the OCR text
     ocr_words = " ".join(
-        t.value for t in parsed.terms if t.key == "ocr" and not t.negated
+        " ".join(split_term_values(t))
+        for t in parsed.terms
+        if t.key == "ocr" and not t.negated
     )
     highlight = ts_query
     if ocr_words:
         ocr_query = func.plainto_tsquery("english", ocr_words)
         highlight = ocr_query if highlight is None else highlight.op("||")(ocr_query)
-    headline = (
-        func.ts_headline(
+
+    def _build_headline_expr():
+        if highlight is None:
+            return Document.ai_metadata["summary"].astext
+        return func.ts_headline(
             "english",
             func.coalesce(Document.content_text, ""),
             highlight,
-            "MaxWords=35, MinWords=15, StartSel=<mark>, StopSel=</mark>",
+            "MaxFragments=2, FragmentDelimiter= … , MaxWords=25, MinWords=10, StartSel=<mark>, StopSel=</mark>",
         )
-        if highlight is not None
-        else Document.ai_metadata["summary"].astext
-    )
+
+    def _format_item(
+        doc: Document,
+        rank_value: float,
+        headline_value: str | None,
+        doc_date: str | None,
+        semantic_excerpt: str | None = None,
+    ) -> SearchResultItem:
+        meta = doc.ai_metadata or {}
+        display_title = doc.ai_generated_name or doc.original_name
+        title_hl, _ = _highlight_plain(display_title, highlight_words)
+        content_has_mark = bool(headline_value and "<mark>" in headline_value)
+
+        # Smart multi-field snippet fallback when content_text didn't contain a highlighted match
+        final_headline = headline_value
+        if highlight is not None and not content_has_mark:
+            notes_hl, notes_matched = _highlight_plain(doc.notes, highlight_words)
+            summary_hl, summary_matched = _highlight_plain(
+                meta.get("summary"), highlight_words
+            )
+            if notes_matched and notes_hl:
+                final_headline = f"Notes: {notes_hl[:260]}"
+            elif summary_matched and summary_hl:
+                final_headline = summary_hl
+            elif semantic_excerpt:
+                final_headline = semantic_excerpt[:260]
+            elif meta.get("summary"):
+                final_headline = meta.get("summary")
+        elif highlight is None and not final_headline:
+            notes_hl, notes_matched = _highlight_plain(doc.notes, highlight_words)
+            if notes_matched and notes_hl:
+                final_headline = f"Notes: {notes_hl[:260]}"
+
+        item = SearchResultItem.model_validate(doc)
+        item.rank = float(rank_value or 0)
+        item.headline = final_headline
+        item.title_headline = title_hl
+        item.matched_in = _detect_matched_fields(
+            doc, highlight_words, parsed, content_has_mark
+        )
+        item.company = meta.get("company")
+        item.amount = meta.get("amount")
+        item.document_date = doc_date
+        return item
+
+    # --- Semantic / Hybrid RRF path when free text + embeddings are available ---
+    search_mode_used = "keyword"
+    fuzzy_fallback = False
+    did_you_mean: str | None = None
+
+    if parsed.text and semantic_available and mode in ("hybrid", "semantic"):
+        try:
+            q_vecs, used_model = embed_texts([parsed.text], config=embed_cfg)
+            if q_vecs:
+                allowed_ids = [
+                    r[0] for r in base_query.with_entities(Document.id).all()
+                ]
+                sem_chunks = semantic_search_chunks(
+                    db,
+                    query_vector=q_vecs[0],
+                    model=used_model,
+                    allowed_doc_ids=allowed_ids,
+                    user=user,
+                    limit=100,
+                    min_similarity=0.28,
+                )
+                sem_best: dict[UUID, dict] = {}
+                sem_ids: list[UUID] = []
+                for chunk in sem_chunks:
+                    cid = chunk["document_id"]
+                    if cid not in sem_best:
+                        sem_best[cid] = chunk
+                        sem_ids.append(cid)
+
+                if mode == "semantic":
+                    search_mode_used = "semantic"
+                    ordered_pairs = [
+                        (cid, sem_best[cid]["similarity"]) for cid in sem_ids
+                    ]
+                else:
+                    # Hybrid RRF combining weighted FTS + vector cosine ranks
+                    fts_rows = (
+                        base_query.filter(Document.search_vector.op("@@")(ts_query))
+                        .with_entities(
+                            Document.id,
+                            func.ts_rank_cd(Document.search_vector, ts_query, 32).label(
+                                "rk"
+                            ),
+                        )
+                        .order_by(text("rk DESC"))
+                        .limit(200)
+                        .all()
+                    )
+                    fts_ids = [r[0] for r in fts_rows]
+                    if sem_ids or fts_ids:
+                        search_mode_used = "hybrid" if sem_ids else "keyword"
+                        ordered_pairs = reciprocal_rank_fusion(
+                            [(fts_ids, 1.0), (sem_ids, 0.9)], k=60
+                        )
+                    else:
+                        ordered_pairs = []
+
+                if ordered_pairs:
+                    all_ids = [uid for uid, _ in ordered_pairs]
+                    score_map = dict(ordered_pairs)
+                    total = len(all_ids)
+                    facets = _facets(db, all_ids)
+                    headline_expr = _build_headline_expr()
+
+                    # Fetch matched documents for sorting/pagination
+                    matched_q = (
+                        db.query(Document)
+                        .filter(Document.id.in_(all_ids))
+                        .add_columns(
+                            headline_expr.label("headline"),
+                            _doc_date.label("doc_date"),
+                        )
+                        .options(selectinload(Document.tags))
+                    )
+                    if sort == "newest":
+                        rows = (
+                            matched_q.order_by(_doc_date.desc(), Document.id)
+                            .offset(offset)
+                            .limit(limit)
+                            .all()
+                        )
+                        results = [
+                            _format_item(
+                                d,
+                                score_map.get(d.id, 0.0),
+                                hl,
+                                dd,
+                                sem_best.get(d.id, {}).get("content"),
+                            )
+                            for d, hl, dd in rows
+                        ]
+                    elif sort == "oldest":
+                        rows = (
+                            matched_q.order_by(_doc_date.asc(), Document.id)
+                            .offset(offset)
+                            .limit(limit)
+                            .all()
+                        )
+                        results = [
+                            _format_item(
+                                d,
+                                score_map.get(d.id, 0.0),
+                                hl,
+                                dd,
+                                sem_best.get(d.id, {}).get("content"),
+                            )
+                            for d, hl, dd in rows
+                        ]
+                    elif sort == "name":
+                        rows = (
+                            matched_q.order_by(
+                                func.lower(
+                                    func.coalesce(
+                                        Document.ai_generated_name,
+                                        Document.original_name,
+                                    )
+                                ),
+                                Document.id,
+                            )
+                            .offset(offset)
+                            .limit(limit)
+                            .all()
+                        )
+                        results = [
+                            _format_item(
+                                d,
+                                score_map.get(d.id, 0.0),
+                                hl,
+                                dd,
+                                sem_best.get(d.id, {}).get("content"),
+                            )
+                            for d, hl, dd in rows
+                        ]
+                    else:
+                        page_ids = all_ids[offset : offset + limit]
+                        rows = (
+                            db.query(Document)
+                            .filter(Document.id.in_(page_ids))
+                            .add_columns(
+                                headline_expr.label("headline"),
+                                _doc_date.label("doc_date"),
+                            )
+                            .options(selectinload(Document.tags))
+                            .all()
+                        )
+                        row_map = {d.id: (d, hl, dd) for d, hl, dd in rows}
+                        results = [
+                            _format_item(
+                                row_map[uid][0],
+                                score_map.get(uid, 0.0),
+                                row_map[uid][1],
+                                row_map[uid][2],
+                                sem_best.get(uid, {}).get("content"),
+                            )
+                            for uid in page_ids
+                            if uid in row_map
+                        ]
+
+                    return SearchPaginatedResponse(
+                        documents=results,
+                        total=total,
+                        offset=offset,
+                        limit=limit,
+                        terms=[
+                            SearchTerm(
+                                key=t.key,
+                                value=t.value,
+                                negated=t.negated,
+                                start=_utf16_len(q[: t.start]),
+                                end=_utf16_len(q[: t.end]),
+                            )
+                            for t in parsed.terms
+                        ],
+                        errors=parsed.errors,
+                        facets=facets,
+                        fuzzy_fallback=False,
+                        did_you_mean=None,
+                        search_mode=search_mode_used,
+                        semantic_available=semantic_available,
+                        ai_available=ai_available,
+                    )
+        except Exception as exc:
+            logger.warning(
+                "Semantic/hybrid search failed, falling back to FTS: %s", exc
+            )
+
+    # --- Standard Weighted FTS path ---
+    query = base_query
+    if ts_query is not None:
+        query = query.filter(Document.search_vector.op("@@")(ts_query))
+
+    total = query.count()
     rank = (
-        func.ts_rank(Document.search_vector, ts_query)
+        func.ts_rank_cd(Document.search_vector, ts_query, 32)
         if ts_query is not None
         else literal_column("0")
     )
 
-    if sort == "relevance" and ts_query is not None:
+    # --- pg_trgm Fuzzy / Typo / OCR-error fallback when FTS finds 0 hits ---
+    if total == 0 and parsed.text and has_pg_extension(db, "pg_trgm"):
+        clean_words = [
+            w for w in re.findall(r"[A-Za-z0-9]{3,}", parsed.text) if w.upper() != "OR"
+        ]
+        if clean_words:
+            fuzzy_q = " ".join(clean_words)
+            meta_haystack = (
+                func.coalesce(Document.ai_generated_name, "")
+                + " "
+                + func.coalesce(Document.original_name, "")
+                + " "
+                + func.coalesce(Document.ai_metadata["company"].astext, "")
+                + " "
+                + func.coalesce(Document.notes, "")
+            )
+            meta_sim = func.word_similarity(fuzzy_q, meta_haystack)
+            body_sim = func.word_similarity(
+                fuzzy_q, func.left(func.coalesce(Document.content_text, ""), 12000)
+            )
+            tag_fuzzy = Document.tags.any(
+                func.word_similarity(fuzzy_q, Tag.name) >= 0.45
+            )
+
+            fuzzy_query = base_query.filter(
+                or_(meta_sim >= 0.35, body_sim >= 0.45, tag_fuzzy)
+            )
+            fuzzy_total = fuzzy_query.count()
+            did_you_mean = _find_did_you_mean(db, user, parsed.text)
+            if fuzzy_total > 0:
+                query = fuzzy_query
+                total = fuzzy_total
+                rank = func.greatest(meta_sim * 1.5, body_sim)
+                fuzzy_fallback = True
+                search_mode_used = "fuzzy"
+
+    facets = _facets(db, query.with_entities(Document.id).scalar_subquery())
+    headline = _build_headline_expr()
+
+    if sort == "relevance" and (ts_query is not None or fuzzy_fallback):
         order = [text("rank DESC"), _doc_date.desc()]
     elif sort == "oldest":
         order = [_doc_date.asc()]
@@ -432,13 +1177,10 @@ def search_documents(
         .all()
     )
 
-    results = []
-    for doc, rank_value, headline_value, doc_date in rows:
-        item = SearchResultItem.model_validate(doc)
-        item.rank = float(rank_value or 0)
-        item.headline = headline_value
-        item.document_date = doc_date
-        results.append(item)
+    results = [
+        _format_item(doc, float(rank_value or 0), headline_value, doc_date)
+        for doc, rank_value, headline_value, doc_date in rows
+    ]
 
     return SearchPaginatedResponse(
         documents=results,
@@ -457,6 +1199,11 @@ def search_documents(
         ],
         errors=parsed.errors,
         facets=facets,
+        fuzzy_fallback=fuzzy_fallback,
+        did_you_mean=did_you_mean,
+        search_mode=search_mode_used,
+        semantic_available=semantic_available,
+        ai_available=ai_available,
     )
 
 
@@ -662,6 +1409,7 @@ def bulk_tag_documents(
             doc.tags = [t for t in doc.tags if t.name != tag_name]
 
     db.commit()
+    update_search_vectors(db, [d.id for d in docs])
     return {"detail": f"Updated tags on {len(docs)} documents"}
 
 
@@ -719,6 +1467,9 @@ def bulk_reprocess_documents(
 
 @router.get("/export/csv")
 def export_documents_csv(
+    q: str | None = Query(
+        None, description="Optional search query to filter exported documents"
+    ),
     document_type: str | None = Query(None),
     tag: str | None = Query(None),
     untagged: bool = Query(False),
@@ -728,22 +1479,36 @@ def export_documents_csv(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    """Export document metadata as CSV."""
+    """Export document metadata as CSV (supports full search query syntax via q)."""
     query = db.query(Document).filter(Document.deleted_at.is_(None))
 
     if user.role != "admin":
         query = query.filter(Document.user_id == user.id)
 
-    if document_type:
-        query = query.filter(Document.document_type == document_type)
-    if tag:
-        tag_names = [t.strip() for t in tag.split(",") if t.strip()]
-        for tag_name in tag_names:
-            query = query.filter(Document.tags.any(Tag.name == tag_name))
-    if untagged:
-        query = query.filter(~Document.tags.any())
-    if untyped:
-        query = query.filter(Document.document_type.is_(None))
+    if q and q.strip():
+        parsed = parse_query(q)
+        if parsed.text:
+            ts_query = _build_tsquery(parsed.text)
+            query = query.filter(Document.search_vector.op("@@")(ts_query))
+        query = _apply_operator_filters(
+            query,
+            parsed,
+            document_type=document_type,
+            tag=tag,
+            untagged=untagged,
+            untyped=untyped,
+        )
+    else:
+        if document_type:
+            query = query.filter(Document.document_type == document_type)
+        if tag:
+            tag_names = [t.strip() for t in tag.split(",") if t.strip()]
+            for tag_name in tag_names:
+                query = query.filter(Document.tags.any(Tag.name == tag_name))
+        if untagged:
+            query = query.filter(~Document.tags.any())
+        if untyped:
+            query = query.filter(Document.document_type.is_(None))
     if date_from:
         query = query.filter(Document.upload_date >= date_from)
     if date_to:
@@ -764,10 +1529,15 @@ def export_documents_csv(
                 "original_name",
                 "ai_generated_name",
                 "document_type",
+                "company",
+                "document_date",
+                "amount",
+                "account_number",
                 "file_size",
                 "upload_date",
                 "processed_date",
                 "tags",
+                "notes",
             ]
         )
         yield output.getvalue()
@@ -775,16 +1545,25 @@ def export_documents_csv(
         output.truncate(0)
 
         for doc in docs:
+            meta = doc.ai_metadata or {}
             writer.writerow(
                 [
                     str(doc.id),
                     doc.original_name,
                     doc.ai_generated_name or "",
                     doc.document_type or "",
+                    meta.get("company") or "",
+                    meta.get("date")
+                    or (
+                        doc.upload_date.strftime("%Y-%m-%d") if doc.upload_date else ""
+                    ),
+                    meta.get("amount") or "",
+                    meta.get("account_number") or "",
                     doc.file_size,
                     doc.upload_date.isoformat() if doc.upload_date else "",
                     doc.processed_date.isoformat() if doc.processed_date else "",
                     "; ".join(t.name for t in doc.tags),
+                    doc.notes or "",
                 ]
             )
             yield output.getvalue()
@@ -888,11 +1667,15 @@ def update_document(
                 db.flush()
             new_tags.append(tag)
         doc.tags = new_tags
+        search_dirty = True
 
     db.commit()
 
     if search_dirty:
         update_search_vector(db, document_id)
+        from app.tasks.embeddings import dispatch_embeddings_if_configured
+
+        dispatch_embeddings_if_configured(str(document_id))
 
     # Re-fetch with tags eagerly loaded for response
     doc = (
@@ -915,6 +1698,49 @@ def delete_document(
     doc.deleted_at = datetime.now(timezone.utc)
     db.commit()
     return {"detail": "Document deleted"}
+
+
+@router.get("/{document_id}/related", response_model=list[RelatedDocumentItem])
+def get_related_documents(
+    document_id: UUID,
+    limit: int = Query(5, ge=1, le=20),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Return documents related to this one (via embeddings or company/tags/FTS)."""
+    query = (
+        db.query(Document)
+        .options(selectinload(Document.tags))
+        .filter(Document.id == document_id, Document.deleted_at.is_(None))
+    )
+    if user.role != "admin":
+        query = query.filter(Document.user_id == user.id)
+    doc = query.first()
+    if not doc:
+        raise HTTPException(status_code=404, detail="Document not found")
+
+    related = find_related_documents(db, doc, user, limit=limit)
+    items: list[RelatedDocumentItem] = []
+    for entry in related:
+        d = entry["document"]
+        meta = d.ai_metadata or {}
+        doc_date = meta.get("date") or (
+            d.upload_date.strftime("%Y-%m-%d") if d.upload_date else None
+        )
+        items.append(
+            RelatedDocumentItem(
+                id=d.id,
+                original_name=d.original_name,
+                ai_generated_name=d.ai_generated_name,
+                document_type=d.document_type,
+                document_date=doc_date,
+                company=meta.get("company"),
+                score=entry["score"],
+                reason=entry["reason"],
+                tags=[TagResponse.model_validate(t) for t in d.tags],
+            )
+        )
+    return items
 
 
 @router.get("/{document_id}/download")

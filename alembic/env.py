@@ -7,7 +7,16 @@ from alembic import context
 
 from app.core.config import settings
 from app.db.base import Base
-from app.models import AppSetting, Document, Passkey, Tag, ProcessingJob, User  # noqa: F401 - register models
+from app.models import (  # noqa: F401 - register models
+    AppSetting,
+    Document,
+    DocumentChunk,
+    Passkey,
+    ProcessingJob,
+    SavedSearch,
+    Tag,
+    User,
+)
 
 config = context.config
 config.set_main_option("sqlalchemy.url", settings.DATABASE_URL)

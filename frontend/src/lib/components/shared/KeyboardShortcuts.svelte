@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { showShortcutsHelp } from '$lib/stores/shortcuts.js';
+	import { commandPaletteOpen } from '$lib/stores/search.js';
 
 	function isInputFocused(): boolean {
 		const el = document.activeElement;
@@ -14,6 +15,13 @@
 	}
 
 	function handleKeydown(e: KeyboardEvent) {
+		// Cmd+K / Ctrl+K opens Command Palette from anywhere
+		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+			e.preventDefault();
+			commandPaletteOpen.toggle();
+			return;
+		}
+
 		// Escape always works
 		if (e.key === 'Escape') {
 			if ($showShortcutsHelp) {
@@ -32,8 +40,7 @@
 
 		if (e.key === '/') {
 			e.preventDefault();
-			const search = document.getElementById('global-search');
-			if (search) search.focus();
+			commandPaletteOpen.open();
 			return;
 		}
 

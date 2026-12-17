@@ -5,6 +5,7 @@
 	import { getAuthHeader } from '$lib/api/client.js';
 	import {
 		getDocument,
+		getRelatedDocuments,
 		updateDocument,
 		deleteDocument,
 		reprocessDocument,
@@ -17,6 +18,7 @@
 		DocumentDetail,
 		DocumentUpdateRequest,
 		JobStatusResponse,
+		RelatedDocumentItem,
 	} from '$lib/types/index.js';
 	import DocumentMeta from '$lib/components/documents/DocumentMeta.svelte';
 	import PdfPreview from '$lib/components/documents/PdfPreview.svelte';
@@ -66,8 +68,18 @@
 	let jobHistory = $state<JobStatusResponse[]>([]);
 	let loadingJobs = $state(false);
 
+	// Related documents
+	let relatedDocs = $state<RelatedDocumentItem[]>([]);
+	let loadingRelated = $state(false);
+
 	let searchQuery = $derived($page.url.searchParams.get('q') ?? '');
+	let initialPage = $derived.by(() => {
+		const raw = $page.url.searchParams.get('page');
+		const n = raw ? parseInt(raw, 10) : NaN;
+		return Number.isFinite(n) && n > 0 ? n : null;
+	});
 	let backUrl = $state('/documents');
+	let backLabel = $derived(backUrl.startsWith('/search') ? 'Back to search' : 'Back to documents');
 	documentsListUrl.subscribe((v) => (backUrl = v));
 	let imageBlobUrl = $state<string | null>(null);
 
@@ -91,11 +103,23 @@
 
 	let displayName = $derived(doc?.ai_generated_name || doc?.original_name || '');
 
-	async function loadDocument() {
+	async function loadDocument(id = $page.params.id!) {
 		loading = true;
 		error = '';
+		relatedDocs = [];
 		try {
-			doc = await getDocument($page.params.id!);
+			doc = await getDocument(id);
+			loadingRelated = true;
+			getRelatedDocuments(id, 5)
+				.then((items) => {
+					if (doc?.id === id) relatedDocs = items;
+				})
+				.catch(() => {
+					// Non-fatal
+				})
+				.finally(() => {
+					loadingRelated = false;
+				});
 		} catch (e) {
 			error = e instanceof Error ? e.message : 'Failed to load document';
 		} finally {
@@ -326,11 +350,19 @@
 		if (e.key === 'Escape') cancelEditName();
 	}
 
+	let loadedDocId = '';
+	$effect(() => {
+		const id = $page.params.id;
+		if (id && id !== loadedDocId) {
+			loadedDocId = id;
+			loadDocument(id);
+		}
+	});
+
 	onMount(() => {
-		loadDocument();
 		const unsubDocUpdated = jobStore.onDocumentUpdated((event) => {
 			if (doc && event.document_id === doc.id) {
-				loadDocument();
+				loadDocument(doc.id);
 			}
 		});
 		return () => unsubDocUpdated();
@@ -364,7 +396,7 @@
 				class="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 no-underline"
 			>
 				<span class="i-lucide-arrow-left"></span>
-				Back to documents
+				{backLabel}
 			</a>
 
 			<!-- Name -->
@@ -704,6 +736,52 @@
 				</div>
 			{/if}
 
+			<!-- Related Documents -->
+			{#if relatedDocs.length > 0 || loadingRelated}
+				<div class="card p-4">
+					<h2
+						class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300 mb-2.5"
+					>
+						<span class="i-lucide-sparkles text-brand-600 dark:text-brand-400"></span>
+						Related Documents
+					</h2>
+					{#if loadingRelated && relatedDocs.length === 0}
+						<div class="py-2 text-xs text-gray-400 flex items-center gap-1.5">
+							<span class="i-lucide-loader-2 animate-spin"></span>
+							Finding similar documents…
+						</div>
+					{:else}
+						<ul class="space-y-2">
+							{#each relatedDocs as rel (rel.id)}
+								<li>
+									<a
+										href="/documents/{rel.id}"
+										class="block p-2 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 border border-gray-100 dark:border-gray-700/70 no-underline text-inherit transition-colors"
+									>
+										<div class="text-xs font-medium text-gray-900 dark:text-gray-100 truncate">
+											{rel.ai_generated_name || rel.original_name}
+										</div>
+										<div
+											class="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-gray-500 dark:text-gray-400"
+										>
+											{#if rel.document_date}
+												<span>{rel.document_date}</span>
+											{/if}
+											{#if rel.company}
+												<span>· {rel.company}</span>
+											{/if}
+										</div>
+										<div class="text-[11px] text-brand-600 dark:text-brand-400 mt-0.5">
+											{rel.reason}
+										</div>
+									</a>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				</div>
+			{/if}
+
 			<!-- Processing Log -->
 			<div class="card p-4">
 				<button
@@ -838,11 +916,14 @@
 					{/if}
 				</div>
 			{:else}
-				<PdfPreview
-					src={getDownloadUrl(doc.id)}
-					highlight={searchQuery}
-					ondownload={() => doc && downloadDocument(doc.id, displayName + '.pdf')}
-				/>
+				{#key doc.id}
+					<PdfPreview
+						src={getDownloadUrl(doc.id)}
+						highlight={searchQuery}
+						{initialPage}
+						ondownload={() => doc && downloadDocument(doc.id, displayName + '.pdf')}
+					/>
+				{/key}
 			{/if}
 		</div>
 	</div>

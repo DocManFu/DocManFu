@@ -162,10 +162,12 @@ export interface ListDocumentsParams {
 }
 
 export type SearchSort = 'relevance' | 'newest' | 'oldest' | 'name';
+export type SearchMode = 'hybrid' | 'keyword' | 'semantic';
 
 export interface SearchDocumentsParams {
 	q: string;
 	sort?: SearchSort;
+	mode?: SearchMode;
 	offset?: number;
 	limit?: number;
 }
@@ -174,6 +176,10 @@ export interface SearchDocumentsParams {
 
 export interface SearchResultItem extends DocumentListItem {
 	headline: string | null;
+	title_headline: string | null;
+	matched_in: string[];
+	company: string | null;
+	amount: string | null;
 	rank: number;
 	/** AI-extracted document date (YYYY-MM-DD), else the upload date */
 	document_date: string | null;
@@ -197,6 +203,7 @@ export interface SearchFacets {
 	types: FacetValue[];
 	tags: FacetValue[];
 	years: FacetValue[];
+	companies: FacetValue[];
 }
 
 export interface SearchPaginatedResponse {
@@ -207,6 +214,74 @@ export interface SearchPaginatedResponse {
 	terms: SearchTerm[];
 	errors: string[];
 	facets: SearchFacets | null;
+	fuzzy_fallback: boolean;
+	did_you_mean: string | null;
+	search_mode: string;
+	semantic_available: boolean;
+	ai_available: boolean;
+}
+
+export interface SearchSuggestionsResponse {
+	companies: string[];
+	tags: string[];
+	ai_available: boolean;
+	semantic_available: boolean;
+}
+
+export interface TranslateQueryResponse {
+	query: string;
+	explanation: string;
+}
+
+export interface ArchiveCitation {
+	index: number;
+	document_id: string;
+	title: string;
+	document_date: string | null;
+	company: string | null;
+	page_number: number | null;
+	excerpt: string;
+}
+
+export interface AskArchiveResponse {
+	answer: string;
+	citations: ArchiveCitation[];
+}
+
+export interface RelatedDocumentItem {
+	id: string;
+	original_name: string;
+	ai_generated_name: string | null;
+	document_type: string | null;
+	document_date: string | null;
+	company: string | null;
+	score: number;
+	reason: string;
+	tags: Tag[];
+}
+
+export interface SavedSearch {
+	id: string;
+	name: string;
+	query: string;
+	icon: string | null;
+	pinned: boolean;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface SavedSearchCreateRequest {
+	name: string;
+	query: string;
+	icon?: string | null;
+	pinned?: boolean;
+}
+
+export interface SavedSearchUpdateRequest {
+	name?: string;
+	query?: string;
+	icon?: string | null;
+	pinned?: boolean;
 }
 
 // --- Tag management ---
@@ -268,6 +343,8 @@ export interface AISettingsUpdate {
 	ai_max_pages?: number;
 	ai_vision_dpi?: number;
 	ai_vision_model?: string;
+	ai_embedding_provider?: string;
+	ai_embedding_model?: string;
 }
 
 export interface NousModel {

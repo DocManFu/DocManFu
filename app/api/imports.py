@@ -16,6 +16,7 @@ from app.core.celery_app import celery_app
 from app.core.config import settings
 from app.db.deps import get_db
 from app.models.document import Document
+from app.models.document_chunk import DocumentChunk
 from app.models.user import User
 
 logger = logging.getLogger(__name__)
@@ -131,8 +132,8 @@ def cancel_import(
 
 
 class ReprocessRequest(BaseModel):
-    job_type: str = "ocr"  # "ocr" or "ai"
-    filter: str = "all"  # "all", "no_text", "no_ai"
+    job_type: str = "ocr"  # "ocr", "ai", "embeddings", or "search_index"
+    filter: str = "all"  # "all", "no_text", "no_ai", "no_embeddings"
 
 
 @router.post("/reprocess")
@@ -155,6 +156,14 @@ def start_batch_reprocess(
             Document.content_text.isnot(None),
             Document.content_text != "",
         )
+    elif req.filter == "no_embeddings":
+        embedded_ids = (
+            db.query(DocumentChunk.document_id)
+            .filter(DocumentChunk.embedding.isnot(None))
+            .distinct()
+            .scalar_subquery()
+        )
+        query = query.filter(~Document.id.in_(embedded_ids))
 
     doc_ids = [str(row[0]) for row in query.all()]
 
@@ -309,6 +318,16 @@ def reprocess_stats(
         .scalar()
     )
     with_text = total - no_text
+    embedded_count = (
+        db.query(func.count(func.distinct(DocumentChunk.document_id)))
+        .join(Document, Document.id == DocumentChunk.document_id)
+        .filter(
+            Document.deleted_at.is_(None),
+            DocumentChunk.embedding.isnot(None),
+        )
+        .scalar()
+        or 0
+    )
 
     return {
         "total": total,
@@ -316,4 +335,6 @@ def reprocess_stats(
         "no_text": no_text,
         "no_ai": no_ai_ready,
         "no_ai_needs_ocr": no_ai_needs_ocr,
+        "embedded": embedded_count,
+        "no_embeddings": max(0, total - embedded_count),
     }

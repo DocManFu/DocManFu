@@ -202,6 +202,11 @@ def process_ai_analysis(self, job_id: str, document_id: str):
 
         update_search_vector(db, document_id)
 
+        # Generate vector embeddings if configured
+        from app.tasks.embeddings import dispatch_embeddings_if_configured
+
+        dispatch_embeddings_if_configured(document_id)
+
         self.update_job_progress(job_id, 90, JobStatus.processing)
 
         # --- Done ---

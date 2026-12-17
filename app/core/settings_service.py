@@ -30,6 +30,8 @@ _ENV_FALLBACK = {
     "ai_max_pages": "AI_MAX_PAGES",
     "ai_vision_dpi": "AI_VISION_DPI",
     "ai_vision_model": "AI_VISION_MODEL",
+    "ai_embedding_provider": "AI_EMBEDDING_PROVIDER",
+    "ai_embedding_model": "AI_EMBEDDING_MODEL",
 }
 
 # All AI setting keys

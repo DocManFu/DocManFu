@@ -13,15 +13,16 @@ from types import SimpleNamespace
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
-from app.api import documents
-from app.core.auth import get_current_user
+from app.api import documents, saved_searches
+from app.core.auth import get_current_user, require_write_access
+from app.core.embeddings import semantic_search_chunks
 from app.core.search import update_search_vector
 from app.db.base import Base
 from app.db.deps import get_db
-from app.models import Document, Tag, User
+from app.models import Document, DocumentChunk, Tag, User
 
 DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(
@@ -34,6 +35,20 @@ TODAY = date.today()
 @pytest.fixture(scope="module")
 def client():
     engine = create_engine(DATABASE_URL)
+    with engine.begin() as conn:
+        conn.execute(text("CREATE EXTENSION IF NOT EXISTS pg_trgm"))
+        conn.execute(
+            text(
+                """
+                DO $$
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector') THEN
+                        CREATE EXTENSION IF NOT EXISTS vector;
+                    END IF;
+                END $$;
+                """
+            )
+        )
     Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     Session = sessionmaker(bind=engine)
@@ -78,7 +93,12 @@ def client():
             "Utah Power Bill",
             content_text="Rocky Mountain Power electricity usage for Fountain Green",
             document_type="bill",
-            ai_metadata={"company": "Rocky Mountain Power", "date": "2024-03-15"},
+            ai_metadata={
+                "company": "Rocky Mountain Power",
+                "date": "2024-03-15",
+                "amount": "$142.50",
+                "account_number": "RMP-4821",
+            },
             bill_status="unpaid",
             bill_due_date=TODAY - timedelta(days=3),
             tags=[bill, utility],
@@ -88,7 +108,12 @@ def client():
             "Ford Service Invoice",
             content_text="Ford dealership oil change and tire rotation 100% done",
             document_type="invoice",
-            ai_metadata={"company": "Ford Motor", "date": "2023-07-01"},
+            ai_metadata={
+                "company": "Ford Motor",
+                "date": "2023-07-01",
+                "amount": "$89.99",
+                "account_number": "FORD-9900",
+            },
             notes="warranty claim",
             tags=[bill],
         )
@@ -111,6 +136,7 @@ def client():
 
     app = FastAPI()
     app.include_router(documents.router)
+    app.include_router(saved_searches.router)
     current = {"user": SimpleNamespace(id=owner_id, role="admin")}
 
     def override_db():
@@ -119,10 +145,12 @@ def client():
 
     app.dependency_overrides[get_db] = override_db
     app.dependency_overrides[get_current_user] = lambda: current["user"]
+    app.dependency_overrides[require_write_access] = lambda: current["user"]
     test_client = TestClient(app)
     test_client.current = current
     test_client.other = SimpleNamespace(id=other_id, role="user")
     test_client.owner = current["user"]
+    test_client.session_factory = Session
     yield test_client
     Base.metadata.drop_all(engine)
 
@@ -243,3 +271,138 @@ def test_sorting(client):
 
 def test_legacy_params_still_work(client):
     assert names(client, "utah", tag="bill") == ["scan1.pdf"]
+
+
+def test_new_operators_amount_account_filename_multi_or(client):
+    assert names(client, "amount:>100") == ["scan1.pdf"]
+    assert names(client, "amount:<100") == ["scan2.pdf"]
+    assert names(client, "amount:80..150") == ["scan1.pdf", "scan2.pdf"]
+    assert names(client, "amount:$142.50") == ["scan1.pdf"]
+    assert names(client, "account:4821") == ["scan1.pdf"]
+    assert names(client, "filename:newsletter") == ["city-newsletter.pdf"]
+    assert names(client, "type:bill,invoice") == ["scan1.pdf", "scan2.pdf"]
+    assert names(client, "has:amount") == ["scan1.pdf", "scan2.pdf"]
+    assert names(client, "has:account") == ["scan1.pdf", "scan2.pdf"]
+    assert names(client, "due_before:7d") == ["scan1.pdf"]
+
+
+def test_weighted_ranking_tags_and_prefix(client):
+    # Tag name "utility" is now indexed in weighted search_vector
+    assert "scan1.pdf" in names(client, "utility")
+    # Account number is indexed in search_vector
+    assert "scan1.pdf" in names(client, "4821")
+    # Prefix matching on last token: "mount" -> "Mountain"
+    assert "scan1.pdf" in names(client, "rocky mount")
+    # Title match (weight A) outranks body-only match (weight C) for "utah"
+    res = client.get("/api/documents/search", params={"q": "utah", "sort": "relevance"})
+    docs = res.json()["documents"]
+    assert docs[0]["original_name"] in ("scan1.pdf", "private.pdf")
+    assert docs[-1]["original_name"] == "city-newsletter.pdf"
+
+
+def test_fuzzy_fallback_and_did_you_mean(client):
+    # Typo "dealrship" misses exact FTS, triggers pg_trgm fuzzy fallback
+    res = client.get("/api/documents/search", params={"q": "dealrship"})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["fuzzy_fallback"] is True
+    assert any(d["original_name"] == "scan2.pdf" for d in body["documents"])
+
+    # Typo on title word "newsltter" misses FTS and suggests "newsletter"
+    res2 = client.get("/api/documents/search", params={"q": "newsltter"})
+    assert res2.status_code == 200
+    body2 = res2.json()
+    assert body2["did_you_mean"] == "newsletter"
+
+
+def test_company_facet_suggestions_and_title_highlights(client):
+    body = client.get("/api/documents/search", params={"q": "tag:bill"}).json()
+    companies = {c["value"]: c["count"] for c in body["facets"]["companies"]}
+    assert companies == {"Ford Motor": 1, "Rocky Mountain Power": 1}
+
+    sug = client.get("/api/documents/search/suggestions").json()
+    assert "Rocky Mountain Power" in sug["companies"]
+    assert "bill" in sug["tags"]
+
+    hl_body = client.get("/api/documents/search", params={"q": "warranty"}).json()
+    doc = hl_body["documents"][0]
+    assert "notes" in doc["matched_in"]
+    assert "<mark>warranty</mark>" in doc["headline"].lower()
+
+
+def test_export_csv_with_search_query(client):
+    res = client.get("/api/documents/export/csv", params={"q": "amount:>100"})
+    assert res.status_code == 200
+    lines = res.text.strip().splitlines()
+    assert len(lines) == 2
+    assert "Rocky Mountain Power" in lines[1]
+    assert "$142.50" in lines[1]
+
+
+def test_saved_searches_crud(client):
+    created = client.post(
+        "/api/saved-searches",
+        json={"name": "Unpaid Bills", "query": "is:unpaid", "pinned": True},
+    )
+    assert created.status_code == 201, created.text
+    sid = created.json()["id"]
+
+    listed = client.get("/api/saved-searches").json()
+    assert len(listed) == 1 and listed[0]["name"] == "Unpaid Bills"
+
+    updated = client.put(
+        f"/api/saved-searches/{sid}", json={"name": "Overdue", "pinned": False}
+    )
+    assert updated.status_code == 200
+    assert updated.json()["name"] == "Overdue" and updated.json()["pinned"] is False
+
+    deleted = client.delete(f"/api/saved-searches/{sid}")
+    assert deleted.status_code == 200
+    assert client.get("/api/saved-searches").json() == []
+
+
+def test_related_documents_and_pgvector_chunks(client):
+    with client.session_factory() as db:
+        scan1 = db.query(Document).filter(Document.original_name == "scan1.pdf").one()
+        scan2 = db.query(Document).filter(Document.original_name == "scan2.pdf").one()
+
+        # Fallback related docs (shared "bill" tag)
+        res = client.get(f"/api/documents/{scan1.id}/related")
+        assert res.status_code == 200
+        rel_names = [d["original_name"] for d in res.json()]
+        assert "scan2.pdf" in rel_names
+
+        # Seed small 3-dim embeddings and verify pgvector cosine search works natively
+        db.add_all(
+            [
+                DocumentChunk(
+                    document_id=scan1.id,
+                    chunk_index=0,
+                    page_number=1,
+                    content="Electricity utility bill",
+                    embedding=[1.0, 0.0, 0.0],
+                    embedding_model="test-embed",
+                    embedding_dims=3,
+                ),
+                DocumentChunk(
+                    document_id=scan2.id,
+                    chunk_index=0,
+                    page_number=1,
+                    content="Auto maintenance service",
+                    embedding=[0.0, 1.0, 0.0],
+                    embedding_model="test-embed",
+                    embedding_dims=3,
+                ),
+            ]
+        )
+        db.commit()
+
+        hits = semantic_search_chunks(
+            db,
+            query_vector=[0.95, 0.05, 0.0],
+            model="test-embed",
+            limit=5,
+            min_similarity=0.5,
+        )
+        assert len(hits) == 1
+        assert hits[0]["document_id"] == scan1.id

@@ -4,9 +4,11 @@ from datetime import date
 
 from app.core.search_query import (
     normalize_type,
+    parse_amount,
     parse_period,
     parse_query,
     parse_relative,
+    split_term_values,
 )
 
 
@@ -111,3 +113,52 @@ def test_boundary_and_oversized_values_are_errors_not_crashes():
 
 def test_duplicate_errors_reported_once():
     assert len(parse_query("is:shiny is:shiny").errors) == 1
+
+
+def test_new_operators_and_aliases():
+    parsed = parse_query(
+        "amount:>100 acct:4821 file:scan.pdf due_before:7d uploaded_after:2025-01 has:amount has:account"
+    )
+    assert parsed.errors == []
+    assert keys(parsed) == [
+        ("amount", ">100", False),
+        ("account", "4821", False),
+        ("filename", "scan.pdf", False),
+        ("due_before", "7d", False),
+        ("uploaded_after", "2025-01", False),
+        ("has", "amount", False),
+        ("has", "account", False),
+    ]
+
+
+def test_parse_amount():
+    r = parse_amount(">100")
+    assert r and r.min_val == 100.0 and not r.min_inclusive and r.max_val is None
+
+    r = parse_amount("<=$1,250.50")
+    assert r and r.max_val == 1250.5 and r.max_inclusive and r.min_val is None
+
+    r = parse_amount("$50..$200")
+    assert r and r.min_val == 50.0 and r.max_val == 200.0
+
+    r = parse_amount("$123.45")
+    assert r and abs(r.min_val - 123.445) < 1e-6 and abs(r.max_val - 123.455) < 1e-6
+
+    assert parse_amount("200..50") is None
+    assert parse_amount("lots") is None
+
+
+def test_multi_value_or_and_quoted_commas():
+    parsed = parse_query(
+        'type:bill,invoice company:"Smith, Jones LLC" is:paid,dismissed'
+    )
+    assert parsed.errors == []
+    assert split_term_values(parsed.terms[0]) == ["bill", "invoice"]
+    assert split_term_values(parsed.terms[1]) == ["Smith, Jones LLC"]
+    assert split_term_values(parsed.terms[2]) == ["paid", "dismissed"]
+
+
+def test_invalid_amount_and_due_values():
+    parsed = parse_query("amount:abc due_before:nope is:paid,bogus")
+    assert parsed.terms == []
+    assert len(parsed.errors) == 3

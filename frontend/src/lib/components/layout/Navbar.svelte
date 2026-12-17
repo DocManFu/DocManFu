@@ -5,6 +5,7 @@
 	import { listBills } from '$lib/api/bills.js';
 	import { theme } from '$lib/stores/theme.js';
 	import { auth, currentUser, isAdmin } from '$lib/stores/auth.js';
+	import { commandPaletteOpen } from '$lib/stores/search.js';
 
 	const navLinks = [
 		{ href: '/documents', label: 'Documents', icon: 'i-lucide-files' },
@@ -19,9 +20,6 @@
 		return pathname.startsWith(href);
 	}
 
-	let searchQuery = $state(
-		$page.url.pathname === '/search' ? ($page.url.searchParams.get('q') ?? '') : '',
-	);
 	let unpaidBillCount = $state(0);
 
 	async function refreshUnpaidBillCount() {
@@ -37,12 +35,6 @@
 		window.addEventListener('docmanfu:bills-updated', refreshUnpaidBillCount);
 		return () => window.removeEventListener('docmanfu:bills-updated', refreshUnpaidBillCount);
 	});
-
-	function handleSearchKeydown(e: KeyboardEvent) {
-		if (e.key === 'Enter' && searchQuery.trim()) {
-			goto(`/search?q=${encodeURIComponent(searchQuery.trim())}`);
-		}
-	}
 
 	function handleLogout() {
 		auth.logout();
@@ -99,17 +91,22 @@
 					</a>
 				{/if}
 
-				<!-- Global search -->
-				<div class="hidden md:block ml-2">
-					<input
-						id="global-search"
-						type="text"
-						class="w-40 px-3 py-1.5 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-brand-500 focus:border-brand-500 bg-white text-gray-900 dark:bg-gray-800 dark:border-gray-600 dark:text-gray-100 dark:placeholder-gray-400"
-						placeholder="Search... (/)"
-						bind:value={searchQuery}
-						onkeydown={handleSearchKeydown}
-					/>
-				</div>
+				<!-- Global quick search trigger (Command Palette, works on mobile & desktop) -->
+				<button
+					id="global-search"
+					type="button"
+					class="ml-1 sm:ml-2 flex items-center gap-2 px-2.5 py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg text-sm text-gray-500 dark:text-gray-400 hover:border-brand-400 hover:text-gray-700 dark:hover:text-gray-200 bg-white dark:bg-gray-800 cursor-pointer transition-colors"
+					title="Quick search (⌘K or /)"
+					aria-label="Open quick search"
+					onclick={() => commandPaletteOpen.open()}
+				>
+					<span class="i-lucide-search text-sm"></span>
+					<span class="hidden md:inline text-xs">Search…</span>
+					<kbd
+						class="hidden md:inline text-[10px] font-mono px-1.5 py-0.5 rounded bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-300 border border-gray-200 dark:border-gray-600"
+						>⌘K</kbd
+					>
+				</button>
 
 				<!-- Dark mode toggle -->
 				<button class="btn-icon ml-1" title="Toggle dark mode" onclick={() => theme.toggle()}>

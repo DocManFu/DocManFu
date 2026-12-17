@@ -11,6 +11,10 @@ import type {
 	BulkTagRequest,
 	BulkDeleteRequest,
 	BulkReprocessRequest,
+	SearchSuggestionsResponse,
+	TranslateQueryResponse,
+	AskArchiveResponse,
+	RelatedDocumentItem,
 } from '$lib/types/index.js';
 
 function buildQuery(params: Record<string, string | number | undefined>): string {
@@ -25,6 +29,28 @@ export function listDocuments(params: ListDocumentsParams = {}): Promise<Paginat
 
 export function searchDocuments(params: SearchDocumentsParams): Promise<SearchPaginatedResponse> {
 	return apiFetch<SearchPaginatedResponse>(`/api/documents/search${buildQuery({ ...params })}`);
+}
+
+export function getSearchSuggestions(): Promise<SearchSuggestionsResponse> {
+	return apiFetch<SearchSuggestionsResponse>('/api/documents/search/suggestions');
+}
+
+export function translateSearchQuery(text: string): Promise<TranslateQueryResponse> {
+	return apiFetch<TranslateQueryResponse>('/api/documents/search/translate', {
+		method: 'POST',
+		body: JSON.stringify({ text }),
+	});
+}
+
+export function askArchive(question: string, filterQ?: string): Promise<AskArchiveResponse> {
+	return apiFetch<AskArchiveResponse>('/api/documents/search/ask', {
+		method: 'POST',
+		body: JSON.stringify({ question, filter_q: filterQ || undefined }),
+	});
+}
+
+export function getRelatedDocuments(id: string, limit = 5): Promise<RelatedDocumentItem[]> {
+	return apiFetch<RelatedDocumentItem[]>(`/api/documents/${id}/related?limit=${limit}`);
 }
 
 export function getDocument(id: string): Promise<DocumentDetail> {

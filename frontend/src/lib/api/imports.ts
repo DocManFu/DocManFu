@@ -99,6 +99,8 @@ export interface ReprocessStats {
 	no_text: number;
 	no_ai: number;
 	no_ai_needs_ocr: number;
+	embedded?: number;
+	no_embeddings?: number;
 }
 
 export interface ReprocessStartResponse {

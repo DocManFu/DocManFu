@@ -89,6 +89,8 @@
 	let maxPages = $state(5);
 	let visionDpi = $state(150);
 	let visionModel = $state('');
+	let embeddingProvider = $state('');
+	let embeddingModel = $state('');
 
 	// Nous Portal's live model catalog, loaded when Nous is selected
 	let nousModels = $state<NousModel[]>([]);
@@ -175,6 +177,8 @@
 			maxPages = parseInt(getVal(settings, 'ai_max_pages') || '5') || 5;
 			visionDpi = parseInt(getVal(settings, 'ai_vision_dpi') || '150') || 150;
 			visionModel = getVal(settings, 'ai_vision_model') || '';
+			embeddingProvider = getVal(settings, 'ai_embedding_provider') || '';
+			embeddingModel = getVal(settings, 'ai_embedding_model') || '';
 		} catch (err) {
 			toasts.error('Failed to load AI settings');
 		} finally {
@@ -212,6 +216,8 @@
 				ai_max_pages: maxPages,
 				ai_vision_dpi: visionDpi,
 				ai_vision_model: visionModel,
+				ai_embedding_provider: embeddingProvider,
+				ai_embedding_model: embeddingModel,
 			};
 			// Only send API key if it was changed (not the masked placeholder)
 			if (apiKey && !apiKey.startsWith('****')) {
@@ -852,6 +858,45 @@
 										{/each}
 									</datalist>
 								{/if}
+							</div>
+							<div>
+								<div class="flex items-center gap-2 mb-1">
+									<label
+										for="embedding-provider"
+										class="block text-sm font-medium text-gray-700 dark:text-gray-300"
+									>
+										Semantic Search Embeddings
+									</label>
+									{@render sourceBadge(getSource('ai_embedding_provider'))}
+								</div>
+								<select
+									id="embedding-provider"
+									bind:value={embeddingProvider}
+									class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
+								>
+									<option value="">Auto (inherit OpenAI / Ollama)</option>
+									<option value="openai">OpenAI</option>
+									<option value="ollama">Ollama (local)</option>
+									<option value="none">Disabled</option>
+								</select>
+							</div>
+							<div>
+								<div class="flex items-center gap-2 mb-1">
+									<label
+										for="embedding-model"
+										class="block text-sm font-medium text-gray-700 dark:text-gray-300"
+									>
+										Embedding Model Override
+									</label>
+									{@render sourceBadge(getSource('ai_embedding_model'))}
+								</div>
+								<input
+									id="embedding-model"
+									type="text"
+									bind:value={embeddingModel}
+									placeholder="text-embedding-3-small / nomic-embed-text"
+									class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-brand-500 font-mono"
+								/>
 							</div>
 						</div>
 					{/if}

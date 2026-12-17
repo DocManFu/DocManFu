@@ -36,3 +36,15 @@ mark {
 	background-color: #854d0e;
 	color: #fef9c3;
 }
+
+/* Prevent underlying page scrolling when a native modal <dialog> is open */
+dialog:modal {
+	overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+	overflow: hidden;
+	overscroll-behavior: contain;
+	background-color: rgba(15, 23, 42, 0.55);
+	backdrop-filter: blur(2px);
+}

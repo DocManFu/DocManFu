@@ -37,6 +37,12 @@ class Settings(BaseSettings):
     AI_MAX_PAGES: int = 5  # Max PDF pages to send as images for vision analysis
     AI_VISION_DPI: int = 150  # Render resolution for vision analysis
     AI_VISION_MODEL: str = ""  # Vision model override (empty = use AI_MODEL)
+    AI_EMBEDDING_PROVIDER: str = (
+        ""  # "openai", "ollama", "none", or "" (auto from AI_PROVIDER)
+    )
+    AI_EMBEDDING_MODEL: str = (
+        ""  # e.g. "text-embedding-3-small" (openai) or "nomic-embed-text" (ollama)
+    )
 
     # JWT Authentication
     JWT_SECRET_KEY: str = ""

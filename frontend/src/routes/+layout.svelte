@@ -9,6 +9,7 @@
 	import JobTracker from '$lib/components/jobs/JobTracker.svelte';
 	import KeyboardShortcuts from '$lib/components/shared/KeyboardShortcuts.svelte';
 	import ShortcutsHelp from '$lib/components/shared/ShortcutsHelp.svelte';
+	import CommandPalette from '$lib/components/shared/CommandPalette.svelte';
 	import { jobStore } from '$lib/stores/jobs.js';
 	import { auth, isAuthenticated } from '$lib/stores/auth.js';
 	import type { Snippet } from 'svelte';
@@ -64,5 +65,6 @@
 		<ToastContainer />
 		<JobTracker />
 		<ShortcutsHelp />
+		<CommandPalette />
 	</div>
 {/if}
