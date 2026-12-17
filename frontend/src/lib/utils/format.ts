@@ -6,8 +6,28 @@ export function formatFileSize(bytes: number): string {
 	return `${size.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
+const ISO_DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Parse an ISO date or timestamp, keeping YYYY-MM-DD strings in local time. */
+export function parseLocalDate(dateStr: string): Date {
+	const match = ISO_DATE_ONLY.exec(dateStr.trim());
+	if (match) {
+		return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+	}
+	return new Date(dateStr);
+}
+
+/** Return today's local date as YYYY-MM-DD. */
+export function getLocalTodayIso(): string {
+	const now = new Date();
+	const y = now.getFullYear();
+	const m = String(now.getMonth() + 1).padStart(2, '0');
+	const d = String(now.getDate()).padStart(2, '0');
+	return `${y}-${m}-${d}`;
+}
+
 export function formatDate(dateStr: string): string {
-	const date = new Date(dateStr);
+	const date = parseLocalDate(dateStr);
 	return date.toLocaleDateString('en-US', {
 		year: 'numeric',
 		month: 'short',

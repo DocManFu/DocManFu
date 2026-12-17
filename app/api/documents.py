@@ -1389,18 +1389,24 @@ def bulk_tag_documents(
         query = query.filter(Document.user_id == user.id)
     docs = query.all()
 
-    # Resolve/create tags to add
-    tags_to_add = []
-    for tag_name in req.add_tags:
-        tag = db.query(Tag).filter(Tag.name == tag_name, Tag.user_id == user.id).first()
-        if not tag:
-            tag = Tag(name=tag_name, color="#6B7280", user_id=user.id)
-            db.add(tag)
-            db.flush()
-        tags_to_add.append(tag)
-
+    # Resolve/create tags per document owner so admin edits don't reassign tag ownership
+    tag_cache: dict[tuple[UUID | None, str], Tag] = {}
     for doc in docs:
-        for tag in tags_to_add:
+        owner_id = doc.user_id or user.id
+        for tag_name in req.add_tags:
+            cache_key = (owner_id, tag_name)
+            tag = tag_cache.get(cache_key)
+            if tag is None:
+                tag = (
+                    db.query(Tag)
+                    .filter(Tag.name == tag_name, Tag.user_id == owner_id)
+                    .first()
+                )
+                if not tag:
+                    tag = Tag(name=tag_name, color="#6B7280", user_id=owner_id)
+                    db.add(tag)
+                    db.flush()
+                tag_cache[cache_key] = tag
             if tag not in doc.tags:
                 doc.tags.append(tag)
         for tag_name in req.remove_tags:
@@ -1652,15 +1658,16 @@ def update_document(
         search_dirty = True
 
     if update.tags is not None:
+        tag_owner_id = doc.user_id or user.id
         new_tags = []
         for tag_name in update.tags:
             tag = (
                 db.query(Tag)
-                .filter(Tag.name == tag_name, Tag.user_id == user.id)
+                .filter(Tag.name == tag_name, Tag.user_id == tag_owner_id)
                 .first()
             )
             if not tag:
-                tag = Tag(name=tag_name, color="#6B7280", user_id=user.id)
+                tag = Tag(name=tag_name, color="#6B7280", user_id=tag_owner_id)
                 db.add(tag)
                 db.flush()
             new_tags.append(tag)

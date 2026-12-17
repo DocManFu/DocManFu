@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/stores';
-	import { getAuthHeader } from '$lib/api/client.js';
+	import { attemptTokenRefresh, getAuthHeader } from '$lib/api/client.js';
 	import {
 		getDocument,
 		getRelatedDocuments,
@@ -28,6 +28,7 @@
 	import { toasts } from '$lib/stores/toast.js';
 	import { jobStore } from '$lib/stores/jobs.js';
 	import { documentsListUrl } from '$lib/stores/preferences.js';
+	import { parseLocalDate } from '$lib/utils/format.js';
 
 	let doc = $state<DocumentDetail | null>(null);
 	let loading = $state(true);
@@ -78,23 +79,51 @@
 		const n = raw ? parseInt(raw, 10) : NaN;
 		return Number.isFinite(n) && n > 0 ? n : null;
 	});
-	let backUrl = $state('/documents');
+	let backUrl = $derived($documentsListUrl || '/documents');
 	let backLabel = $derived(backUrl.startsWith('/search') ? 'Back to search' : 'Back to documents');
-	documentsListUrl.subscribe((v) => (backUrl = v));
 	let imageBlobUrl = $state<string | null>(null);
 
 	$effect(() => {
-		if (doc && doc.mime_type.startsWith('image/')) {
-			const url = getDownloadUrl(doc.id);
-			fetch(url, { headers: getAuthHeader() })
-				.then((res) => res.blob())
-				.then((blob) => {
-					imageBlobUrl = URL.createObjectURL(blob);
-				});
-			return () => {
-				if (imageBlobUrl) URL.revokeObjectURL(imageBlobUrl);
-			};
+		const currentDoc = doc;
+		if (!currentDoc || !currentDoc.mime_type.startsWith('image/')) {
+			imageBlobUrl = null;
+			return;
 		}
+
+		const controller = new AbortController();
+		let objectUrl: string | null = null;
+		const url = getDownloadUrl(currentDoc.id);
+
+		(async () => {
+			try {
+				let res = await fetch(url, {
+					headers: getAuthHeader(),
+					signal: controller.signal,
+				});
+				if (res.status === 401) {
+					const refreshed = await attemptTokenRefresh();
+					if (refreshed) {
+						res = await fetch(url, {
+							headers: getAuthHeader(),
+							signal: controller.signal,
+						});
+					}
+				}
+				if (!res.ok || controller.signal.aborted) return;
+				const blob = await res.blob();
+				if (controller.signal.aborted) return;
+				objectUrl = URL.createObjectURL(blob);
+				imageBlobUrl = objectUrl;
+			} catch (err) {
+				if (err instanceof DOMException && err.name === 'AbortError') return;
+			}
+		})();
+
+		return () => {
+			controller.abort();
+			if (objectUrl) URL.revokeObjectURL(objectUrl);
+			imageBlobUrl = null;
+		};
 	});
 
 	let isBill = $derived(
@@ -577,7 +606,7 @@
 							{:else if doc.bill_due_date}
 								<span class="inline-flex items-center gap-1 group">
 									<span class="text-gray-900 dark:text-gray-100"
-										>{new Date(doc.bill_due_date).toLocaleDateString()}</span
+										>{parseLocalDate(doc.bill_due_date).toLocaleDateString()}</span
 									>
 									<button
 										class="btn-icon opacity-0 group-hover:opacity-100"

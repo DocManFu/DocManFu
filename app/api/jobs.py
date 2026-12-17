@@ -5,9 +5,9 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, contains_eager
 
-from app.core.auth import get_current_user
+from app.core.auth import get_current_user, require_write_access
 from app.core.celery_app import celery_app
 from app.core.events import publish_event
 from app.db.deps import get_db
@@ -88,7 +88,13 @@ def list_jobs(
         order = ProcessingJob.created_at.asc()
     else:
         order = ProcessingJob.created_at.desc()
-    jobs = query.order_by(order).offset(offset).limit(limit).all()
+    jobs = (
+        query.options(contains_eager(ProcessingJob.document))
+        .order_by(order)
+        .offset(offset)
+        .limit(limit)
+        .all()
+    )
 
     return JobListResponse(
         jobs=[
@@ -231,7 +237,7 @@ def get_job_status(
 def cancel_job(
     job_id: uuid.UUID,
     db: Session = Depends(get_db),
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_write_access),
 ):
     """Cancel a pending or processing job."""
     job = db.get(ProcessingJob, job_id)

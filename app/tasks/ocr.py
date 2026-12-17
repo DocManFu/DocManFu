@@ -110,7 +110,10 @@ def process_ocr(self, job_id: str, document_id: str):
         )
 
         # --- Chain: dispatch AI analysis if provider is configured ---
-        if settings.AI_PROVIDER.lower() not in ("none", ""):
+        from app.core.settings_service import get_setting
+
+        ai_provider = (get_setting(db, "ai_provider") or "none").strip().lower()
+        if ai_provider not in ("none", ""):
             _dispatch_ai_analysis(db, document_id)
         else:
             from app.tasks.embeddings import dispatch_embeddings_if_configured

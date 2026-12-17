@@ -7,6 +7,7 @@
 	import LoadingSpinner from '$lib/components/shared/LoadingSpinner.svelte';
 	import EmptyState from '$lib/components/shared/EmptyState.svelte';
 	import { toasts } from '$lib/stores/toast.js';
+	import { getLocalTodayIso, parseLocalDate } from '$lib/utils/format.js';
 
 	type TabKey = BillStatus | 'all';
 
@@ -26,7 +27,7 @@
 
 	function isOverdue(bill: BillListItem): boolean {
 		if (!bill.bill_due_date || bill.bill_status !== 'unpaid') return false;
-		return new Date(bill.bill_due_date) < new Date(new Date().toISOString().split('T')[0]);
+		return bill.bill_due_date.slice(0, 10) < getLocalTodayIso();
 	}
 
 	function displayName(bill: BillListItem): string {
@@ -47,7 +48,7 @@
 
 	function formatDate(iso: string | null): string {
 		if (!iso) return '—';
-		return new Date(iso).toLocaleDateString();
+		return parseLocalDate(iso).toLocaleDateString();
 	}
 
 	async function fetchBills() {

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.auth import get_current_user, require_write_access
 from app.core.search import update_search_vectors
 from app.db.deps import get_db
+from app.models.document import Document
 from app.models.tag import Tag, document_tags
 from app.models.user import User
 
@@ -58,12 +59,20 @@ class TagResponse(BaseModel):
 @router.get("", response_model=list[TagWithCount])
 def list_tags(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     """List all tags with their document counts."""
-    query = db.query(
-        Tag.id,
-        Tag.name,
-        Tag.color,
-        func.count(document_tags.c.document_id).label("document_count"),
-    ).outerjoin(document_tags, Tag.id == document_tags.c.tag_id)
+    query = (
+        db.query(
+            Tag.id,
+            Tag.name,
+            Tag.color,
+            func.count(Document.id).label("document_count"),
+        )
+        .outerjoin(document_tags, Tag.id == document_tags.c.tag_id)
+        .outerjoin(
+            Document,
+            (document_tags.c.document_id == Document.id)
+            & Document.deleted_at.is_(None),
+        )
+    )
 
     if user.role != "admin":
         query = query.filter(Tag.user_id == user.id)
@@ -115,7 +124,9 @@ def update_tag(
     name_changed = False
     if req.name is not None and req.name != tag.name:
         conflict = (
-            db.query(Tag).filter(Tag.name == req.name, Tag.user_id == user.id).first()
+            db.query(Tag)
+            .filter(Tag.name == req.name, Tag.user_id == tag.user_id)
+            .first()
         )
         if conflict:
             raise HTTPException(status_code=409, detail="Tag name already in use")

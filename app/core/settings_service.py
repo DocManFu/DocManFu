@@ -11,10 +11,13 @@ from app.models.app_setting import AppSetting
 
 logger = logging.getLogger(__name__)
 
-# 5-minute cache
+# 5-minute local cache, coordinated across workers via a Redis version counter
 _CACHE_TTL = 300
+_SETTINGS_VERSION_KEY = "docmanfu:settings:version"
 _cache: dict[str, str | None] = {}
 _cache_time: float = 0.0
+_cache_version: str | None = None
+_redis_client = None
 
 # Keys that are encrypted in the DB
 _SECRET_KEYS = {"ai_api_key"}
@@ -38,20 +41,64 @@ _ENV_FALLBACK = {
 AI_SETTING_KEYS = list(_ENV_FALLBACK.keys())
 
 
-def clear_cache():
+def _get_redis():
+    """Return a shared Redis client with short timeouts (best-effort)."""
+    global _redis_client
+    if _redis_client is None:
+        import redis
+
+        _redis_client = redis.Redis.from_url(
+            settings.REDIS_URL,
+            socket_connect_timeout=1,
+            socket_timeout=1,
+            decode_responses=True,
+        )
+    return _redis_client
+
+
+def _get_remote_version() -> str | None:
+    """Read the cross-worker settings cache version from Redis (best-effort)."""
+    try:
+        return _get_redis().get(_SETTINGS_VERSION_KEY)
+    except Exception:
+        return None
+
+
+def _bump_remote_version() -> str | None:
+    """Increment the cross-worker settings cache version in Redis (best-effort)."""
+    try:
+        return str(_get_redis().incr(_SETTINGS_VERSION_KEY))
+    except Exception as exc:
+        logger.warning("Failed to bump Redis settings version: %s", exc)
+        return None
+
+
+def clear_cache(bump_remote: bool = False):
     """Clear the settings cache (call after writes)."""
-    global _cache, _cache_time
+    global _cache, _cache_time, _cache_version
     _cache = {}
     _cache_time = 0.0
+    if bump_remote:
+        _cache_version = _bump_remote_version()
+    else:
+        _cache_version = None
 
 
 def get_setting(db: Session, key: str) -> str | None:
     """Get a setting value: cache → DB → env var fallback."""
-    global _cache, _cache_time
+    global _cache, _cache_time, _cache_version
 
-    # Check cache
     now = time.time()
-    if now - _cache_time < _CACHE_TTL and key in _cache:
+    remote_version = _get_remote_version()
+
+    # Invalidate local cache when expired or when another worker wrote settings
+    version_changed = remote_version is not None and remote_version != _cache_version
+    if version_changed or (now - _cache_time >= _CACHE_TTL):
+        _cache = {}
+        _cache_time = now
+        _cache_version = remote_version
+
+    if key in _cache:
         return _cache[key]
 
     # Check DB
@@ -61,7 +108,6 @@ def get_setting(db: Session, key: str) -> str | None:
         if row.is_secret and value:
             value = decrypt_value(value)
         _cache[key] = value
-        _cache_time = now
         return value
 
     # Fall back to env var
@@ -130,7 +176,7 @@ def set_ai_settings(db: Session, data: dict):
             row.is_secret = is_secret
 
     db.commit()
-    clear_cache()
+    clear_cache(bump_remote=True)
     logger.info("AI settings updated in database")
 
 
@@ -140,7 +186,7 @@ def delete_all_ai_settings(db: Session):
         synchronize_session=False
     )
     db.commit()
-    clear_cache()
+    clear_cache(bump_remote=True)
     logger.info("AI settings reset to defaults")
 
 
