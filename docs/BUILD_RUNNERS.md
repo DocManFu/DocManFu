@@ -1,5 +1,12 @@
 # Image Build Runners
 
+## Disposable frontend stage
+
+On djedi pushes to main, Rivet checks and builds the static SPA on an ephemeral Linux runner with read-only repository access. The publisher downloads the exact same-run artifact ID and checks its SHA-bound file manifest before login. It replaces only the frontend stage in its disposable checkout. A failed check blocks publication.
+
+If the guest is unavailable, inspect the frontend job and controller first. For an infrastructure outage, manually dispatch Publish Docker Images on main after confirming the current commit. This supersedes the queued run and uses the original Dockerfile. Releases, manual dispatches and Beast failover rebuild from source. Never bypass a payload mismatch. Keep PR triggers off this workflow.
+
+
 Every merge to `main` (and every published release) builds and pushes the Docker image `ghcr.io/docmanfu/docmanfu` to GHCR. It holds the API, the Celery worker and the nginx-served web frontend; Compose picks the role per service with `command`. It's built for `linux/amd64` and `linux/arm64` by [`.github/workflows/docker-publish.yml`](../.github/workflows/docker-publish.yml) from [`docker-bake.hcl`](../docker-bake.hcl). See [DEPLOYMENT.md](DEPLOYMENT.md#image-tags) for the tags.
 
 ## Why self-hosted runners

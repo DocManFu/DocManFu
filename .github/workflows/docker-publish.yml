@@ -14,7 +14,7 @@ name: Publish Docker Images
 
 on:
   push:
-    branches: [main, ci/rivet-frontend]
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -62,7 +62,7 @@ jobs:
   build:
     needs: frontend
     if: >-
-      !cancelled() && github.ref != 'refs/heads/ci/rivet-frontend' &&
+      !cancelled() && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') &&
       (needs.frontend.result == 'success' || needs.frontend.result == 'skipped')
     name: Build & push
     runs-on: ${{ inputs.runner == 'beast' && 'docmanfu-beast' || 'docmanfu-mac' }}
@@ -132,7 +132,7 @@ jobs:
     name: Fail over to Beast
     needs: frontend
     if: >-
-      !cancelled() && github.ref != 'refs/heads/ci/rivet-frontend' && inputs.runner != 'beast' &&
+      !cancelled() && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && inputs.runner != 'beast' &&
       (needs.frontend.result == 'success' || needs.frontend.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 100
