@@ -1,7 +1,7 @@
 """AI provider abstraction for document analysis.
 
-Supports OpenAI and Anthropic APIs.  Set ``AI_PROVIDER`` in .env to
-"openai" or "anthropic" (or "none" to disable).
+Supports OpenAI, Anthropic, Nous Portal and Ollama.  Set ``AI_PROVIDER`` in
+.env to "openai", "anthropic", "nous" or "ollama" (or "none" to disable).
 """
 
 import json
@@ -9,6 +9,7 @@ import logging
 from dataclasses import dataclass, field
 
 from app.core.config import settings
+from app.core.nous import NOUS_BASE_URL
 
 logger = logging.getLogger(__name__)
 
@@ -258,9 +259,81 @@ def _call_ollama(text: str, original_filename: str, config: dict) -> str:
     return response.choices[0].message.content
 
 
+# Nous defaults max_tokens to 100, so a limit must always be set. Reasoning models
+# spend output tokens thinking first, so ask for plenty. Some models only accept
+# the newer parameter name, and some have a lower limit; each rejects the request
+# with a 400, so try these in order.
+_NOUS_TOKEN_LIMITS = (
+    {"max_tokens": 16000},
+    {"max_completion_tokens": 16000},
+    {"max_tokens": 4000},
+)
+
+
+def nous_completion(model: str, messages: list[dict], api_key: str, **client_args):
+    """Send a chat completion to Nous Portal's OpenAI-compatible API.
+
+    Nous serves hundreds of models, and many reject ``temperature`` or
+    ``response_format``, so neither is sent. The prompt asks for JSON.
+    """
+    from openai import BadRequestError, OpenAI
+
+    client = OpenAI(api_key=api_key, base_url=NOUS_BASE_URL, **client_args)
+    for limit in _NOUS_TOKEN_LIMITS:
+        try:
+            return client.chat.completions.create(
+                model=model, messages=messages, **limit
+            )
+        except BadRequestError as exc:
+            if limit is _NOUS_TOKEN_LIMITS[-1]:
+                raise
+            logger.info("Nous rejected %s for '%s': %s", limit, model, exc)
+
+
+def _nous_chat(model: str | None, messages: list[dict], config: dict) -> str:
+    """Call Nous Portal and return the JSON part of the response text."""
+    if not model:
+        raise ValueError("AI_MODEL is not set. Choose a Nous Portal model")
+
+    response = nous_completion(
+        model,
+        messages,
+        config["ai_api_key"],
+        timeout=int(config.get("ai_timeout") or 60),
+    )
+    choice = response.choices[0]
+    # Some models put their reasoning in the content, ahead of the answer
+    content = (choice.message.content or "").rpartition("</think>")[2].strip()
+    if not content:
+        raise RuntimeError(
+            f"Nous model '{model}' returned no text "
+            f"(finish_reason: {choice.finish_reason})"
+        )
+    # Without JSON mode, some models add text around the JSON object
+    start, end = content.find("{"), content.rfind("}")
+    return content[start : end + 1] if 0 <= start < end else content
+
+
+def _call_nous(text: str, original_filename: str, config: dict) -> str:
+    """Call Nous Portal and return the raw response text."""
+    max_text = int(config.get("ai_max_text_length") or 4000)
+    return _nous_chat(
+        config.get("ai_model"),
+        [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {
+                "role": "user",
+                "content": _build_user_message(text, original_filename, max_text),
+            },
+        ],
+        config,
+    )
+
+
 _PROVIDERS = {
     "openai": _call_openai,
     "anthropic": _call_anthropic,
+    "nous": _call_nous,
     "ollama": _call_ollama,
 }
 
@@ -376,9 +449,30 @@ def _call_ollama_vision(images: list[str], original_filename: str, config: dict)
     return response.choices[0].message.content
 
 
+def _call_nous_vision(images: list[str], original_filename: str, config: dict) -> str:
+    """Call a Nous Portal vision model."""
+    content = [{"type": "text", "text": f"Original filename: {original_filename}"}]
+    for img_b64 in images:
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:image/png;base64,{img_b64}"},
+            }
+        )
+    return _nous_chat(
+        config.get("ai_vision_model") or config.get("ai_model"),
+        [
+            {"role": "system", "content": VISION_SYSTEM_PROMPT},
+            {"role": "user", "content": content},
+        ],
+        config,
+    )
+
+
 _VISION_PROVIDERS = {
     "openai": _call_openai_vision,
     "anthropic": _call_anthropic_vision,
+    "nous": _call_nous_vision,
     "ollama": _call_ollama_vision,
 }
 

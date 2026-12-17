@@ -25,7 +25,7 @@ Self-hosted AI-powered document management system. Replace expensive cloud servi
 - **Bill Tracking** — Track bills with amounts, due dates, and payment status
 - **Authentication** — JWT-based auth with admin and user roles
 - **Self-Hosted** — Your documents stay on your hardware, under your control
-- **Multiple AI Providers** — OpenAI, Anthropic, or Ollama (local/free)
+- **Multiple AI Providers** — OpenAI, Anthropic, Nous Portal, or Ollama (local/free)
 
 ## Screenshots
 
@@ -90,6 +90,8 @@ AI_MODEL=llama3.2
 
 **OpenAI / Anthropic:** Set `AI_PROVIDER`, `AI_API_KEY`, and optionally `AI_MODEL` in `.env`.
 
+**Nous Portal:** Set `AI_PROVIDER=nous`, `AI_API_KEY`, and `AI_MODEL` (required) in `.env`, or pick any model from the live Nous catalog under Admin → Settings.
+
 ## Configuration
 
 Key environment variables (see `.env.example` for full list):
@@ -98,7 +100,7 @@ Key environment variables (see `.env.example` for full list):
 |----------|---------|-------------|
 | `DATABASE_URL` | `postgresql://...` | PostgreSQL connection string |
 | `REDIS_URL` | `redis://localhost:6379/0` | Redis connection for Celery |
-| `AI_PROVIDER` | `none` | `openai`, `anthropic`, `ollama`, or `none` |
+| `AI_PROVIDER` | `none` | `openai`, `anthropic`, `nous`, `ollama`, or `none` |
 | `AI_API_KEY` | — | API key (not needed for Ollama) |
 | `AI_MODEL` | varies | Model name (e.g., `gpt-4o-mini`, `llama3.2`) |
 | `OCR_LANGUAGE` | `eng` | Tesseract language codes (e.g., `eng+fra`) |
