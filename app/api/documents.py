@@ -9,7 +9,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import Numeric, and_, case, cast, func, literal_column, not_, or_, text
 from sqlalchemy.orm import Session, selectinload
 
@@ -28,6 +28,7 @@ from app.core.embeddings import (
     resolve_embedding_config,
     semantic_search_chunks,
 )
+from app.core.pdf_pages import PageEditError, delete_pdf_pages, extract_pdf_text
 from app.core.search import (
     has_pg_extension,
     update_search_vector,
@@ -45,7 +46,7 @@ from app.core.search_query import (
 from app.core.settings_service import get_setting
 from app.db.deps import get_db
 from app.models.document import Document
-from app.models.processing_job import JobType, ProcessingJob
+from app.models.processing_job import JobStatus, JobType, ProcessingJob
 from app.models.tag import Tag, document_tags
 from app.models.user import User
 
@@ -252,6 +253,10 @@ class DocumentUpdateRequest(BaseModel):
 class ReprocessResponse(BaseModel):
     jobs: list[dict]
     message: str
+
+
+class DeletePagesRequest(BaseModel):
+    pages: list[int] = Field(min_length=1, max_length=2000)
 
 
 class BulkTagRequest(BaseModel):
@@ -1836,4 +1841,65 @@ def reprocess_document(
     return ReprocessResponse(
         jobs=[{"job_id": str(ocr_job.id), "job_type": "ocr"}],
         message="Reprocessing started. OCR will run first, followed by AI analysis if configured.",
+    )
+
+
+@router.post("/{document_id}/pages/delete", response_model=DocumentDetail)
+def delete_document_pages(
+    document_id: UUID,
+    body: DeletePagesRequest,
+    db: Session = Depends(get_db),
+    user: User = Depends(require_write_access),
+):
+    """Permanently remove pages (1-based numbers) from a PDF document.
+
+    The file is rewritten in place and no copy of the removed pages is kept.
+    Stored text, file size, the search index and embeddings are refreshed from
+    the new file. AI analysis is not rerun, so user-edited names stay as they are.
+    """
+    doc = _get_document_or_404(db, document_id, user)
+    if doc.mime_type != "application/pdf":
+        raise HTTPException(status_code=400, detail="Only PDF documents have pages")
+
+    abs_path = Path(settings.UPLOAD_DIR) / doc.file_path
+    if not abs_path.exists():
+        raise HTTPException(status_code=404, detail="File not found on disk")
+
+    busy = (
+        db.query(ProcessingJob.id)
+        .filter(
+            ProcessingJob.document_id == doc.id,
+            ProcessingJob.status.in_([JobStatus.pending, JobStatus.processing]),
+        )
+        .first()
+    )
+    if busy:
+        raise HTTPException(
+            status_code=409,
+            detail="This document is still being processed. Try again when it finishes.",
+        )
+
+    try:
+        delete_pdf_pages(abs_path, body.pages)
+    except PageEditError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if doc.content_text is not None:
+        doc.content_text = extract_pdf_text(abs_path)
+    doc.file_size = abs_path.stat().st_size
+    db.commit()
+
+    update_search_vector(db, document_id)
+    from app.tasks.embeddings import dispatch_embeddings_if_configured
+
+    dispatch_embeddings_if_configured(str(document_id))
+
+    logger.info(
+        "Removed %d page(s) from document %s", len(set(body.pages)), document_id
+    )
+    return (
+        db.query(Document)
+        .options(selectinload(Document.tags))
+        .filter(Document.id == document_id)
+        .first()
     )

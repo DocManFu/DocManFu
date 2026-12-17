@@ -5,6 +5,7 @@
 	import { TextLayer } from 'pdfjs-dist';
 	import pdfjsWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 	import { auth } from '$lib/stores/auth.js';
+	import ConfirmDialog from '$lib/components/shared/ConfirmDialog.svelte';
 
 	pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsWorker;
 
@@ -13,8 +14,10 @@
 		highlight?: string;
 		initialPage?: number | null;
 		ondownload?: () => void;
+		/** Permanently remove pages (1-based). Enables the "Remove pages" mode. */
+		ondeletepages?: (pages: number[]) => Promise<void>;
 	}
-	let { src, highlight = '', initialPage = null, ondownload }: Props = $props();
+	let { src, highlight = '', initialPage = null, ondownload, ondeletepages }: Props = $props();
 	let viewport = $state<HTMLDivElement>();
 	let canvasContainer = $state<HTMLDivElement>();
 	let findInput = $state<HTMLInputElement>();
@@ -28,6 +31,16 @@
 	let findQuery = $state('');
 	let zoom = $state(1);
 
+	// "Remove pages" mode: mark pages, then delete them in one rewrite of the file
+	let removing = $state(false);
+	let marked = $state<number[]>([]);
+	let blankPages = $state<number[]>([]);
+	let confirmOpen = $state(false);
+	let deleting = $state(false);
+	let markedSorted = $derived([...marked].sort((a, b) => a - b));
+	let keepsAPage = $derived(marked.length < pageCount);
+	let unmarkedBlank = $derived(blankPages.filter((p) => !marked.includes(p)));
+
 	let pdf: pdfjsLib.PDFDocumentProxy | undefined;
 	let resizeObserver: ResizeObserver | undefined;
 	let renderVersion = 0;
@@ -36,6 +49,8 @@
 	let renderTimer: ReturnType<typeof setTimeout> | undefined;
 	let matchEls: HTMLElement[] = [];
 	let scrolledInitially = false;
+	/** Bumped after each page is added, so the marked-state effect reaches new pages */
+	let renderCount = $state(0);
 
 	// Initialize findQuery from incoming highlight prop
 	$effect(() => {
@@ -138,6 +153,30 @@
 		}, 0);
 	}
 
+	/** The remove-mode controls drawn over each page (hidden until the mode is on). */
+	function buildPageControls(number: number): HTMLElement {
+		const controls = document.createElement('div');
+		controls.className = 'page-controls';
+		const chip = document.createElement('span');
+		chip.className = 'page-blank-chip';
+		chip.textContent = 'Looks blank';
+		const btn = document.createElement('button');
+		btn.type = 'button';
+		btn.className = 'page-mark press';
+		btn.innerHTML =
+			'<span class="i-lucide-trash-2 page-mark-icon" aria-hidden="true"></span><span class="page-mark-label">Remove</span>';
+		btn.addEventListener('click', () => toggleMark(number));
+		const veil = document.createElement('div');
+		veil.className = 'page-veil';
+		veil.setAttribute('aria-hidden', 'true'); // the button's pressed state carries this
+		veil.innerHTML = `<span class="i-lucide-trash-2" aria-hidden="true"></span>Page ${number} will be removed`;
+		controls.append(chip, btn);
+		const frag = document.createElement('div');
+		frag.className = 'page-overlay';
+		frag.append(veil, controls);
+		return frag;
+	}
+
 	async function renderPages(width: number) {
 		if (!pdf || !canvasContainer || !width) return;
 		const version = ++renderVersion;
@@ -164,17 +203,24 @@
 			const layer = document.createElement('div');
 			layer.className = 'textLayer';
 			pageDiv.appendChild(layer);
+			if (ondeletepages) pageDiv.appendChild(buildPageControls(number));
 			canvasContainer.appendChild(pageDiv);
 			const context = canvas.getContext('2d')!;
 			context.scale(dpr, dpr);
 			await page.render({ canvas, canvasContext: context, viewport: pageViewport }).promise;
 			if (version !== renderVersion) return;
+			const textContent = await page.getTextContent();
 			await new TextLayer({
-				textContentSource: await page.getTextContent(),
+				textContentSource: textContent,
 				container: layer,
 				viewport: pageViewport,
 			}).render();
 			if (version !== renderVersion) return;
+			if (ondeletepages) {
+				const text = textContent.items.map((item) => ('str' in item ? item.str : '')).join('');
+				checkBlank(number, canvas, text);
+			}
+			renderCount++;
 		}
 
 		if (version !== renderVersion) return;
@@ -188,6 +234,86 @@
 		}
 		scrolledInitially = true;
 	}
+
+	/**
+	 * A page "looks blank" when it carries almost no text and almost no ink. Text
+	 * alone isn't enough (a photo has no text) and ink alone isn't enough (a faint
+	 * scan border has some), so both must agree. Measured once per page.
+	 */
+	const blankChecked = new Set<number>();
+	function checkBlank(number: number, canvas: HTMLCanvasElement, text: string) {
+		if (blankChecked.has(number)) return;
+		blankChecked.add(number);
+		if (text.replace(/\s/g, '').length > 3) return;
+		const probe = document.createElement('canvas');
+		probe.width = 96;
+		probe.height = Math.max(1, Math.round((96 * canvas.height) / canvas.width));
+		const ctx = probe.getContext('2d', { willReadFrequently: true });
+		if (!ctx) return;
+		ctx.drawImage(canvas, 0, 0, probe.width, probe.height);
+		const { data } = ctx.getImageData(0, 0, probe.width, probe.height);
+		let ink = 0;
+		for (let i = 0; i < data.length; i += 4) {
+			const luminance = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+			if (luminance < 200) ink++;
+		}
+		if (ink / (data.length / 4) < 0.005) blankPages = [...blankPages, number];
+	}
+
+	function toggleMark(number: number) {
+		marked = marked.includes(number) ? marked.filter((p) => p !== number) : [...marked, number];
+	}
+
+	function startRemoving() {
+		removing = true;
+		marked = [];
+	}
+
+	function stopRemoving() {
+		removing = false;
+		marked = [];
+	}
+
+	async function confirmDelete() {
+		if (!ondeletepages || marked.length === 0 || !keepsAPage) return;
+		deleting = true;
+		try {
+			await ondeletepages(markedSorted);
+			confirmOpen = false;
+			stopRemoving();
+		} catch {
+			// The caller reports the error; stay in remove mode so nothing is lost
+			confirmOpen = false;
+		} finally {
+			deleting = false;
+		}
+	}
+
+	function formatPageList(pages: number[]): string {
+		if (pages.length === 1) return `Page ${pages[0]}`;
+		return `Pages ${pages.slice(0, -1).join(', ')} and ${pages[pages.length - 1]}`;
+	}
+
+	// Pages are drawn imperatively, so mirror the marked state onto their DOM
+	$effect(() => {
+		const set = new Set(marked);
+		const blank = new Set(blankPages);
+		void renderCount;
+		for (const el of canvasContainer?.querySelectorAll<HTMLElement>('.pdf-page') ?? []) {
+			const n = Number(el.dataset.pageNumber);
+			el.toggleAttribute('data-marked', set.has(n));
+			el.toggleAttribute('data-blank', blank.has(n));
+			const btn = el.querySelector<HTMLButtonElement>('.page-mark');
+			if (btn) {
+				btn.setAttribute('aria-pressed', String(set.has(n)));
+				btn.setAttribute(
+					'aria-label',
+					set.has(n) ? `Keep page ${n}` : `Mark page ${n} for removal`,
+				);
+				btn.querySelector('.page-mark-label')!.textContent = set.has(n) ? 'Keep' : 'Remove';
+			}
+		}
+	});
 
 	function setZoom(value: number) {
 		zoom = value;
@@ -335,6 +461,18 @@
 			</button>
 		{/if}
 
+		{#if ondeletepages && pageCount > 1 && !removing}
+			<button
+				type="button"
+				class="btn-ghost btn-sm inline-flex items-center gap-1"
+				title="Remove blank or unwanted pages from this PDF"
+				onclick={startRemoving}
+			>
+				<span class="i-lucide-file-minus text-xs"></span>
+				Remove pages
+			</button>
+		{/if}
+
 		<label class="inline-flex items-center gap-2 ml-auto"
 			><span>{Math.round(zoom * 100)}%</span><input
 				aria-label="Zoom PDF"
@@ -352,6 +490,45 @@
 		>
 		{#if ondownload}<button class="btn-ghost btn-sm" onclick={ondownload}>Download PDF</button>{/if}
 	</div>
+	{#if removing}
+		<div
+			class="remove-bar flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 border-b border-red-200 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 text-sm"
+			role="region"
+			aria-label="Remove pages"
+		>
+			<span class="text-red-900 dark:text-red-200" aria-live="polite">
+				{#if marked.length === 0}
+					Choose the pages to remove.
+				{:else}
+					{marked.length} of {pageCount} {pageCount === 1 ? 'page' : 'pages'} marked
+				{/if}
+			</span>
+			{#if unmarkedBlank.length > 0}
+				<button
+					type="button"
+					class="btn-ghost btn-sm text-red-800 dark:text-red-300 hover:bg-red-100 dark:hover:bg-red-900/40"
+					onclick={() => (marked = [...marked, ...unmarkedBlank])}
+				>
+					Mark {unmarkedBlank.length} blank {unmarkedBlank.length === 1 ? 'page' : 'pages'}
+				</button>
+			{/if}
+			{#if !keepsAPage}
+				<span class="text-xs text-red-700 dark:text-red-300">Keep at least one page.</span>
+			{/if}
+			<div class="flex items-center gap-2 ml-auto">
+				<button type="button" class="btn-ghost btn-sm" onclick={stopRemoving}>Cancel</button>
+				<button
+					type="button"
+					class="btn-sm btn bg-red-600 text-white hover:bg-red-700 active:bg-red-800"
+					disabled={marked.length === 0 || !keepsAPage}
+					onclick={() => (confirmOpen = true)}
+				>
+					Remove {marked.length || ''}
+					{marked.length === 1 ? 'page' : 'pages'}
+				</button>
+			</div>
+		</div>
+	{/if}
 	{#if error}
 		<div class="flex-1 flex items-center justify-center p-4 text-center">
 			<span class="i-lucide-alert-circle text-red-400 mr-2"></span><span
@@ -369,12 +546,120 @@
 					<span class="i-lucide-loader-2 animate-spin text-2xl text-gray-400"></span>
 				</div>
 			{/if}
-			<div bind:this={canvasContainer} class="flex flex-col items-center gap-3"></div>
+			<div
+				bind:this={canvasContainer}
+				class="flex flex-col items-center gap-3"
+				class:removing
+			></div>
 		</div>
 	{/if}
 </div>
 
+<ConfirmDialog
+	open={confirmOpen}
+	title="Remove {marked.length === 1 ? 'page' : 'pages'} permanently?"
+	message="{formatPageList(
+		markedSorted,
+	)} will be deleted from this PDF for good. No copy is kept, so this can't be undone."
+	confirmLabel={deleting
+		? 'Removing...'
+		: `Remove ${marked.length} ${marked.length === 1 ? 'page' : 'pages'}`}
+	onconfirm={confirmDelete}
+	oncancel={() => !deleting && (confirmOpen = false)}
+/>
+
 <style>
+	/* --- Remove-pages mode ------------------------------------------------ */
+	:global(.pdf-page .page-overlay) {
+		display: none;
+	}
+	.removing :global(.pdf-page .page-overlay) {
+		display: block;
+	}
+	:global(.pdf-page canvas) {
+		transition: opacity 180ms ease-out;
+	}
+	.removing :global(.pdf-page[data-marked]) {
+		outline: 2px solid #dc2626;
+		outline-offset: 2px;
+		/* Hatched tint so even a blank white page reads as "going away" */
+		background:
+			repeating-linear-gradient(-45deg, rgb(220 38 38 / 0.08) 0 10px, transparent 10px 20px),
+			#fef2f2;
+	}
+	.removing :global(.pdf-page[data-marked] canvas) {
+		opacity: 0.25;
+	}
+	:global(.page-controls) {
+		position: absolute;
+		top: 0.5rem;
+		right: 0.5rem;
+		left: 0.5rem;
+		z-index: 2;
+		display: flex;
+		align-items: center;
+		justify-content: flex-end;
+		gap: 0.5rem;
+	}
+	:global(.page-blank-chip) {
+		display: none;
+		margin-right: auto;
+		padding: 0.125rem 0.5rem;
+		border-radius: 9999px;
+		font-size: 0.75rem;
+		font-weight: 600;
+		color: #92400e;
+		background: #fef3c7;
+		border: 1px solid #fcd34d;
+	}
+	:global(.pdf-page[data-blank] .page-blank-chip) {
+		display: inline-block;
+	}
+	:global(.page-mark) {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.375rem;
+		padding: 0.375rem 0.75rem;
+		border-radius: 0.5rem;
+		font-size: 0.8125rem;
+		font-weight: 600;
+		cursor: pointer;
+		color: #b91c1c;
+		background: #fff;
+		border: 1px solid #fca5a5;
+		box-shadow: 0 1px 3px rgb(15 23 42 / 0.12);
+	}
+	:global(.page-mark:hover) {
+		background: #fef2f2;
+	}
+	:global(.page-mark[aria-pressed='true']) {
+		color: #fff;
+		background: #2a3648;
+		border-color: #2a3648;
+	}
+	:global(.page-mark[aria-pressed='true'] .page-mark-icon) {
+		display: none;
+	}
+	:global(.page-veil) {
+		position: absolute;
+		inset: 0;
+		z-index: 1;
+		display: flex;
+		align-items: flex-start;
+		justify-content: center;
+		padding-top: 3.25rem;
+		gap: 0.5rem;
+		font-size: 0.9375rem;
+		font-weight: 600;
+		color: #b91c1c;
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity 180ms ease-out;
+	}
+	:global(.pdf-page[data-marked] .page-veil) {
+		opacity: 1;
+	}
+
 	:global(.pdf-page) {
 		position: relative;
 		background: white;

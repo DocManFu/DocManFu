@@ -74,6 +74,8 @@ def process_ocr(self, job_id: str, document_id: str):
 
         document.content_text = extracted_text if extracted_text else None
         document.processed_date = datetime.now(timezone.utc)
+        # OCR replaces the PDF with a searchable (usually larger) version
+        document.file_size = input_path.stat().st_size
         db.commit()
 
         # Update search vector

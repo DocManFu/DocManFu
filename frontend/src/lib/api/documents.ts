@@ -78,6 +78,14 @@ export function reprocessDocument(id: string, aiOnly = false): Promise<Reprocess
 	});
 }
 
+/** Permanently remove pages (1-based) from a PDF document. */
+export function deletePdfPages(id: string, pages: number[]): Promise<DocumentDetail> {
+	return apiFetch<DocumentDetail>(`/api/documents/${id}/pages/delete`, {
+		method: 'POST',
+		body: JSON.stringify({ pages }),
+	});
+}
+
 export function getDownloadUrl(id: string): string {
 	return `/api/documents/${id}/download`;
 }

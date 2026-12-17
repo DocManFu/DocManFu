@@ -11,6 +11,7 @@
 		reprocessDocument,
 		getDownloadUrl,
 		downloadDocument,
+		deletePdfPages,
 	} from '$lib/api/documents.js';
 	import { updateBillStatus, updateBillDueDate } from '$lib/api/bills.js';
 	import { getDocumentJobHistory } from '$lib/api/jobs.js';
@@ -28,7 +29,7 @@
 	import { toasts } from '$lib/stores/toast.js';
 	import { jobStore } from '$lib/stores/jobs.js';
 	import { documentsListUrl } from '$lib/stores/preferences.js';
-	import { parseLocalDate } from '$lib/utils/format.js';
+	import { formatFileSize, parseLocalDate } from '$lib/utils/format.js';
 
 	let doc = $state<DocumentDetail | null>(null);
 	let loading = $state(true);
@@ -50,6 +51,9 @@
 
 	// Reprocess state
 	let reprocessing = $state<'all' | 'ai' | null>(null);
+
+	// Bumped after pages are removed so the viewer reloads the rewritten PDF
+	let pdfVersion = $state(0);
 
 	// Bill state
 	let updatingBill = $state(false);
@@ -274,6 +278,24 @@
 			toasts.error(e instanceof Error ? e.message : 'Failed to reprocess');
 		} finally {
 			reprocessing = null;
+		}
+	}
+
+	async function handleDeletePages(pages: number[]) {
+		if (!doc) return;
+		const before = doc.file_size;
+		try {
+			doc = await deletePdfPages(doc.id, pages);
+			pdfVersion++;
+			const saved = before - doc.file_size;
+			const n = pages.length;
+			toasts.success(
+				`Removed ${n} ${n === 1 ? 'page' : 'pages'}` +
+					(saved > 0 ? `, saved ${formatFileSize(saved)}` : ''),
+			);
+		} catch (e) {
+			toasts.error(e instanceof Error ? e.message : 'Failed to remove pages');
+			throw e;
 		}
 	}
 
@@ -945,12 +967,13 @@
 					{/if}
 				</div>
 			{:else}
-				{#key doc.id}
+				{#key `${doc.id}:${pdfVersion}`}
 					<PdfPreview
-						src={getDownloadUrl(doc.id)}
+						src={pdfVersion ? `${getDownloadUrl(doc.id)}?v=${pdfVersion}` : getDownloadUrl(doc.id)}
 						highlight={searchQuery}
-						{initialPage}
+						initialPage={pdfVersion ? null : initialPage}
 						ondownload={() => doc && downloadDocument(doc.id, displayName + '.pdf')}
+						ondeletepages={handleDeletePages}
 					/>
 				{/key}
 			{/if}
