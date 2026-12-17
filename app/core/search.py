@@ -37,12 +37,10 @@ _WEIGHTED_TSVECTOR_SQL = """
 def update_search_vector(db: Session, document_id) -> None:
     """Recompute the weighted tsvector for a single document."""
     db.execute(
-        text(
-            f"""
+        text(f"""
             UPDATE documents d SET search_vector = {_WEIGHTED_TSVECTOR_SQL}
             WHERE d.id = :doc_id
-            """
-        ),
+            """),
         {"doc_id": str(document_id)},
     )
     db.commit()
@@ -54,12 +52,10 @@ def update_search_vectors(db: Session, document_ids: list) -> None:
         return
     ids = [str(doc_id) for doc_id in document_ids]
     db.execute(
-        text(
-            f"""
+        text(f"""
             UPDATE documents d SET search_vector = {_WEIGHTED_TSVECTOR_SQL}
             WHERE d.id = ANY(CAST(:doc_ids AS uuid[]))
-            """
-        ),
+            """),
         {"doc_ids": ids},
     )
     db.commit()
@@ -67,14 +63,10 @@ def update_search_vectors(db: Session, document_ids: list) -> None:
 
 def update_all_search_vectors(db: Session) -> int:
     """Recompute weighted tsvectors for all non-deleted documents."""
-    result = db.execute(
-        text(
-            f"""
+    result = db.execute(text(f"""
             UPDATE documents d SET search_vector = {_WEIGHTED_TSVECTOR_SQL}
             WHERE d.deleted_at IS NULL
-            """
-        )
-    )
+            """))
     db.commit()
     return result.rowcount or 0
 

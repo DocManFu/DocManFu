@@ -572,8 +572,7 @@ def _find_did_you_mean(db: Session, user: User, raw_text: str) -> str | None:
             continue
 
         row = db.execute(
-            text(
-                f"""
+            text(f"""
                 WITH vocab AS (
                     SELECT DISTINCT word FROM (
                         SELECT unnest(regexp_split_to_array(
@@ -598,8 +597,7 @@ def _find_did_you_mean(db: Session, user: User, raw_text: str) -> str | None:
                 WHERE similarity(lower(word), :tok) >= 0.4
                 ORDER BY sim DESC, length(word) ASC
                 LIMIT 1
-                """
-            ),
+                """),
             {**params, "tok": low},
         ).first()
         if row and row[0].lower() != low:

@@ -282,8 +282,7 @@ def semantic_search_chunks(
 
         where_sql = " AND ".join(where_clauses)
         rows = db.execute(
-            text(
-                f"""
+            text(f"""
                 SELECT
                     dc.document_id,
                     dc.chunk_index,
@@ -296,8 +295,7 @@ def semantic_search_chunks(
                   AND (1 - ((dc.embedding::vector) <=> CAST(:qvec AS vector))) >= :min_sim
                 ORDER BY (dc.embedding::vector) <=> CAST(:qvec AS vector) ASC
                 LIMIT :limit
-                """
-            ),
+                """),
             params,
         ).fetchall()
         return [
