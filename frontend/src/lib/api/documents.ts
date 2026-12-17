@@ -46,8 +46,10 @@ export function uploadDocument(file: File): Promise<UploadResponse> {
 	return apiUpload<UploadResponse>('/api/documents/upload', file);
 }
 
-export function reprocessDocument(id: string): Promise<ReprocessResponse> {
-	return apiFetch<ReprocessResponse>(`/api/documents/${id}/reprocess`, { method: 'POST' });
+export function reprocessDocument(id: string, aiOnly = false): Promise<ReprocessResponse> {
+	return apiFetch<ReprocessResponse>(`/api/documents/${id}/reprocess?ai_only=${aiOnly}`, {
+		method: 'POST',
+	});
 }
 
 export function getDownloadUrl(id: string): string {

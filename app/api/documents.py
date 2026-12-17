@@ -23,6 +23,7 @@ from app.core.search_query import (
     parse_query,
     parse_relative,
 )
+from app.core.settings_service import get_setting
 from app.db.deps import get_db
 from app.models.document import Document
 from app.models.processing_job import JobType, ProcessingJob
@@ -946,15 +947,46 @@ def download_document(
 @router.post("/{document_id}/reprocess", response_model=ReprocessResponse)
 def reprocess_document(
     document_id: UUID,
+    ai_only: bool = Query(False),
     db: Session = Depends(get_db),
     user: User = Depends(require_write_access),
 ):
-    """Trigger reprocessing (OCR followed by AI analysis if configured)."""
+    """Trigger reprocessing (OCR followed by AI analysis if configured).
+
+    With ``ai_only``, keep the existing OCR text and only rerun AI analysis.
+    """
     doc = _get_document_or_404(db, document_id, user)
 
     abs_path = Path(settings.UPLOAD_DIR) / doc.file_path
     if not abs_path.exists():
         raise HTTPException(status_code=404, detail="File not found on disk")
+
+    if ai_only:
+        # Imported documents can have text without a processed_date
+        if not doc.processed_date and not doc.content_text:
+            raise HTTPException(
+                status_code=400, detail="OCR hasn't finished for this document yet"
+            )
+        if (get_setting(db, "ai_provider") or "none").lower() == "none":
+            raise HTTPException(status_code=400, detail="No AI provider is configured")
+
+        ai_job = ProcessingJob(document_id=doc.id, job_type=JobType.ai_analysis)
+        db.add(ai_job)
+        db.commit()
+        db.refresh(ai_job)
+
+        from app.tasks.ai_analysis import process_ai_analysis
+
+        task = process_ai_analysis.delay(str(ai_job.id), str(doc.id))
+        ai_job.celery_task_id = task.id
+        db.commit()
+
+        logger.info("Dispatched AI-only job %s for document %s", ai_job.id, doc.id)
+
+        return ReprocessResponse(
+            jobs=[{"job_id": str(ai_job.id), "job_type": "ai_analysis"}],
+            message="AI analysis started.",
+        )
 
     # Create and dispatch OCR job (AI analysis auto-follows when OCR completes)
     ocr_job = ProcessingJob(document_id=doc.id, job_type=JobType.ocr)

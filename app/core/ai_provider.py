@@ -276,7 +276,7 @@ def nous_completion(model: str, messages: list[dict], api_key: str, **client_arg
     Nous serves hundreds of models, and many reject ``temperature`` or
     ``response_format``, so neither is sent. The prompt asks for JSON.
     """
-    from openai import BadRequestError, OpenAI
+    from openai import BadRequestError, NotFoundError, OpenAI
 
     client = OpenAI(api_key=api_key, base_url=NOUS_BASE_URL, **client_args)
     for limit in _NOUS_TOKEN_LIMITS:
@@ -288,6 +288,13 @@ def nous_completion(model: str, messages: list[dict], api_key: str, **client_arg
             if limit is _NOUS_TOKEN_LIMITS[-1]:
                 raise
             logger.info("Nous rejected %s for '%s': %s", limit, model, exc)
+        except NotFoundError as exc:
+            # The catalog can list models Nous can't run. ValueError fails the
+            # job right away, since retrying won't help
+            raise ValueError(
+                f"Nous Portal can't run the model '{model}' right now, even if its "
+                f"catalog lists it. Choose another model in AI Settings. ({exc})"
+            ) from exc
 
 
 def _nous_chat(model: str | None, messages: list[dict], config: dict) -> str:
