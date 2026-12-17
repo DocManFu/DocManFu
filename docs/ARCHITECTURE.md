@@ -160,7 +160,7 @@ The `ai_provider.py` module provides a unified interface across providers:
 analyze_document(text, provider, model, ...) → dict
 ```
 
-Provider SDKs are imported lazily — only the configured provider's SDK needs to be installed. Ollama reuses the OpenAI SDK with a custom base URL.
+Provider SDKs are imported lazily — only the configured provider's SDK needs to be installed. Ollama and Nous Portal reuse the OpenAI SDK with a custom base URL.
 
 ## File Storage
 

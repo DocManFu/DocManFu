@@ -248,7 +248,7 @@ export interface BulkReprocessRequest {
 
 // --- AI Settings ---
 
-export type AIProvider = 'none' | 'openai' | 'anthropic' | 'ollama';
+export type AIProvider = 'none' | 'openai' | 'anthropic' | 'nous' | 'ollama';
 
 export interface AISettingValue {
 	value: string | null;
@@ -268,6 +268,16 @@ export interface AISettingsUpdate {
 	ai_max_pages?: number;
 	ai_vision_dpi?: number;
 	ai_vision_model?: string;
+}
+
+export interface NousModel {
+	id: string;
+	name: string;
+	context_length: number | null;
+	supports_vision: boolean;
+	/** USD per 1M tokens */
+	input_price: number | null;
+	output_price: number | null;
 }
 
 export interface TestConnectionResult {

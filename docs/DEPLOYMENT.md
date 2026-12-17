@@ -213,6 +213,18 @@ AI_API_KEY=sk-ant-...
 AI_MODEL=claude-sonnet-4-5-20250929
 ```
 
+### Nous Portal
+
+[Nous Portal](https://portal.nousresearch.com) serves models from many vendors with one API key. `AI_MODEL` is required and takes any chat model ID from the [model catalog](https://portal.nousresearch.com/models). You can also search the live catalog under **Admin → Settings**.
+
+```
+AI_PROVIDER=nous
+AI_API_KEY=...
+AI_MODEL=z-ai/glm-5.3-flash
+```
+
+Scanned documents with no readable text are analyzed as images. If your model doesn't accept images, set `AI_VISION_MODEL` to one that does.
+
 ## Backup & Restore
 
 ### Manual Backup

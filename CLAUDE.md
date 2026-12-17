@@ -90,9 +90,9 @@ SECURITY.md             # Security policy and vulnerability reporting
 - `OCR_DPI` is the resolution for rasterizing image-only pages during OCR (default: `300`)
 - `OCR_SKIP_TEXT` skips OCR on pages that already contain text (default: `true`)
 - `OCR_CLEAN` removes intermediate files after OCR processing (default: `true`)
-- `AI_PROVIDER` selects the AI backend: `"openai"`, `"anthropic"`, `"ollama"`, or `"none"` to disable (default: `none`)
+- `AI_PROVIDER` selects the AI backend: `"openai"`, `"anthropic"`, `"nous"` (Nous Portal), `"ollama"`, or `"none"` to disable (default: `none`)
 - `AI_API_KEY` is the API key for the selected AI provider (required when AI_PROVIDER is not "none" or "ollama")
-- `AI_MODEL` overrides the default model name (defaults: `gpt-4o-mini` for OpenAI, `claude-sonnet-4-5-20250929` for Anthropic, `llama3.2` for Ollama)
+- `AI_MODEL` overrides the default model name (defaults: `gpt-4o-mini` for OpenAI, `claude-sonnet-4-5-20250929` for Anthropic, `llama3.2` for Ollama). Required for Nous, which has no default
 - `AI_BASE_URL` overrides the API base URL for OpenAI-compatible endpoints (used by Ollama provider, e.g. `http://ollama:11434`)
 - `AI_MAX_TEXT_LENGTH` caps document text sent to the AI to control costs (default: `4000` chars)
 - `AI_TIMEOUT` is the max seconds to wait for an AI API response (default: `60`)
@@ -147,7 +147,7 @@ SECURITY.md             # Security policy and vulnerability reporting
 
 ### AI Analysis Pipeline (`app/tasks/ai_analysis.py` + `app/core/ai_provider.py`)
 - Automatically dispatched after OCR completes (when `AI_PROVIDER != "none"` and text was extracted)
-- **Provider module** (`app/core/ai_provider.py`): abstraction over OpenAI, Anthropic, and Ollama with a common `analyze_document()` function
+- **Provider module** (`app/core/ai_provider.py`): abstraction over OpenAI, Anthropic, Nous Portal, and Ollama with a common `analyze_document()` function
 - Provider SDKs imported lazily inside the call functions so they aren't required at import time
 - Prompt asks AI to return a JSON object with: `document_type`, `suggested_name`, `suggested_tags`, `extracted_metadata`, `confidence_score`
 - Supported document types: bill, bank_statement, medical, insurance, tax, invoice, receipt, legal, correspondence, report, other
@@ -158,6 +158,7 @@ SECURITY.md             # Security policy and vulnerability reporting
 - `ValueError` from provider (missing config/key) marks job as failed without retrying; other exceptions trigger normal retry logic
 - Result data in ProcessingJob includes: `document_id`, `suggested_name`, `document_type`, `suggested_tags`, `extracted_metadata`, `confidence_score`
 - OpenAI and Ollama use `response_format={"type": "json_object"}` for structured output; Anthropic relies on prompt instructions
+- Nous Portal (`app/core/nous.py`) reuses the OpenAI SDK with a fixed base URL (`AI_BASE_URL` is ignored). It never sends `temperature` or `response_format` because many of its models reject them, and always sets `max_tokens` because Nous defaults it to 100. `GET /api/admin/settings/ai/nous/models` returns its live chat-model catalog (cached 10 minutes) for the settings page
 - Ollama provider reuses the OpenAI SDK with a custom `base_url` and dummy API key — no new dependencies needed
 - Document text is truncated to `AI_MAX_TEXT_LENGTH` characters before sending to the AI
 

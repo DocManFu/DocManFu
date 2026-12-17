@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onMount, untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { isAdmin } from '$lib/stores/auth.js';
 	import { toasts } from '$lib/stores/toast.js';
@@ -8,8 +8,9 @@
 		updateAISettings,
 		testAIConnection,
 		resetAISettings,
+		getNousModels,
 	} from '$lib/api/settings.js';
-	import type { AISettings, AISettingValue } from '$lib/types/index.js';
+	import type { AISettings, AISettingValue, NousModel } from '$lib/types/index.js';
 
 	// --- Model catalogs ---
 
@@ -89,6 +90,16 @@
 	let visionDpi = $state(150);
 	let visionModel = $state('');
 
+	// Nous Portal's live model catalog, loaded when Nous is selected
+	let nousModels = $state<NousModel[]>([]);
+	let nousModelsLoading = $state(false);
+	let nousModelsError = $state('');
+
+	let nousModel = $derived(nousModels.find((m) => m.id === model.trim()));
+	let nousVisionModel = $derived(
+		visionModel.trim() ? nousModels.find((m) => m.id === visionModel.trim()) : nousModel,
+	);
+
 	let providerModels = $derived(
 		provider === 'openai' ? OPENAI_MODELS : provider === 'anthropic' ? ANTHROPIC_MODELS : [],
 	);
@@ -102,6 +113,35 @@
 			useCustomModel = model !== '' && !inCatalog;
 		}
 	});
+
+	async function loadNousModels() {
+		nousModelsLoading = true;
+		nousModelsError = '';
+		try {
+			nousModels = await getNousModels();
+		} catch (err) {
+			nousModelsError = err instanceof Error ? err.message : 'Could not load Nous models';
+		} finally {
+			nousModelsLoading = false;
+		}
+	}
+
+	$effect(() => {
+		if (provider === 'nous') untrack(loadNousModels);
+	});
+
+	// Models and API keys belong to one provider, so don't carry them to another
+	function handleProviderChange() {
+		const isSaved = provider === (getVal(settings, 'ai_provider') || 'none');
+		model = isSaved ? getVal(settings, 'ai_model') : '';
+		visionModel = isSaved ? getVal(settings, 'ai_vision_model') : '';
+		apiKey = isSaved ? getVal(settings, 'ai_api_key') : '';
+		testResult = null;
+	}
+
+	function formatPrice(price: number | null): string {
+		return price === null ? 'unknown' : `$${price}`;
+	}
 
 	onMount(() => {
 		if (!$isAdmin) {
@@ -142,7 +182,24 @@
 		}
 	}
 
+	/**
+	 * Catch a missing key or model before calling the API. A blank key matters:
+	 * the server would fall back to the saved one, which may be another provider's.
+	 */
+	function checkRequiredFields(): boolean {
+		model = model.trim();
+		visionModel = visionModel.trim();
+		let missing = '';
+		if (needsApiKey && !apiKey.trim()) missing = 'api-key';
+		else if (provider === 'nous' && !model) missing = 'nous-model'; // Nous has no default
+		if (!missing) return true;
+		toasts.error(missing === 'api-key' ? 'Enter an API key for this provider' : 'Choose a model');
+		document.getElementById(missing)?.focus();
+		return false;
+	}
+
 	async function handleSave() {
+		if (!checkRequiredFields()) return;
 		saving = true;
 		testResult = null;
 		try {
@@ -175,6 +232,7 @@
 	}
 
 	async function handleTest() {
+		if (!checkRequiredFields()) return;
 		testing = true;
 		testResult = null;
 		try {
@@ -224,7 +282,7 @@
 		}
 	}
 
-	let needsApiKey = $derived(provider === 'openai' || provider === 'anthropic');
+	let needsApiKey = $derived(['openai', 'anthropic', 'nous'].includes(provider));
 	let needsBaseUrl = $derived(provider === 'ollama');
 </script>
 
@@ -318,11 +376,13 @@
 				<select
 					id="provider"
 					bind:value={provider}
+					onchange={handleProviderChange}
 					class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-brand-500"
 				>
 					<option value="none">None (disabled)</option>
 					<option value="openai">OpenAI</option>
 					<option value="anthropic">Anthropic</option>
+					<option value="nous">Nous Portal</option>
 					<option value="ollama">Ollama (local)</option>
 				</select>
 			</div>
@@ -404,9 +464,34 @@
 							>.
 						</p>
 					</div>
+				{:else if provider === 'nous'}
+					<div
+						class="rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 p-4 text-sm"
+					>
+						<h4
+							class="font-medium text-amber-900 dark:text-amber-200 mb-2 flex items-center gap-1.5"
+						>
+							<span class="i-lucide-info text-amber-500"></span>
+							Getting started with Nous Portal
+						</h4>
+						<ol class="list-decimal list-inside space-y-1 text-amber-800 dark:text-amber-300">
+							<li>
+								Go to <a
+									href="https://portal.nousresearch.com"
+									target="_blank"
+									rel="noopener"
+									class="underline font-medium hover:text-amber-600 dark:hover:text-amber-100"
+									>portal.nousresearch.com</a
+								> and sign in or create an account
+							</li>
+							<li>Add credits or start a subscription</li>
+							<li>Create an API key and paste it below</li>
+							<li>Choose any model from the Nous catalog</li>
+						</ol>
+					</div>
 				{/if}
 
-				<!-- API Key (openai/anthropic only) -->
+				<!-- API Key (not used by ollama) -->
 				{#if needsApiKey}
 					<div>
 						<div class="flex items-center gap-2 mb-1">
@@ -422,7 +507,11 @@
 							id="api-key"
 							type="password"
 							bind:value={apiKey}
-							placeholder={provider === 'openai' ? 'sk-...' : 'sk-ant-...'}
+							placeholder={provider === 'openai'
+								? 'sk-...'
+								: provider === 'anthropic'
+									? 'sk-ant-...'
+									: 'Nous Portal API key'}
 							class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-brand-500 font-mono"
 						/>
 						<p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
@@ -534,6 +623,71 @@
 										>docs.anthropic.com/en/docs/about-claude/models</a
 									>
 								{/if}
+							</p>
+						{/if}
+					</div>
+				{:else if provider === 'nous'}
+					<!-- Nous: search the live catalog, or type any model ID -->
+					<div>
+						<div class="flex items-center gap-2 mb-1">
+							<label
+								for="nous-model"
+								class="block text-sm font-medium text-gray-700 dark:text-gray-300"
+							>
+								Model (required)
+							</label>
+							{@render sourceBadge(getSource('ai_model'))}
+						</div>
+						<input
+							id="nous-model"
+							type="search"
+							list="nous-models"
+							bind:value={model}
+							required
+							placeholder="Search by name or vendor..."
+							autocomplete="off"
+							autocorrect="off"
+							autocapitalize="none"
+							spellcheck="false"
+							aria-describedby="nous-model-help"
+							class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-brand-500 font-mono"
+						/>
+						<datalist id="nous-models">
+							{#each nousModels as m (m.id)}
+								<option value={m.id}>{m.name}</option>
+							{/each}
+						</datalist>
+
+						<div id="nous-model-help" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+							{#if nousModelsLoading}
+								Loading models from Nous Portal...
+							{:else if nousModelsError}
+								{nousModelsError}. You can still type a model ID.
+								<button type="button" class="underline" onclick={loadNousModels}>Try again</button>
+							{:else}
+								{nousModels.length} models available. Clear the field to see them all.
+							{/if}
+						</div>
+
+						{#if nousModel}
+							<div
+								class="mt-2 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-900 p-3"
+							>
+								<p class="text-sm text-gray-700 dark:text-gray-300">{nousModel.name}</p>
+								<p class="text-xs text-gray-500 dark:text-gray-400 mt-1">
+									<span class="i-lucide-coins text-xs mr-0.5 align-text-bottom"></span>
+									{formatPrice(nousModel.input_price)} input / {formatPrice(nousModel.output_price)} output
+									per 1M tokens
+									{#if nousModel.context_length}
+										· {nousModel.context_length.toLocaleString()} token context
+									{/if}
+								</p>
+							</div>
+						{/if}
+						{#if nousVisionModel && !nousVisionModel.supports_vision}
+							<p class="mt-2 text-xs text-amber-700 dark:text-amber-400">
+								{nousVisionModel.name} can't read images, so scans with no readable text won't be analyzed.
+								To cover those, set a Vision Model Override under Advanced Settings.
 							</p>
 						{/if}
 					</div>
@@ -687,9 +841,17 @@
 									id="vision-model"
 									type="text"
 									bind:value={visionModel}
+									list={provider === 'nous' ? 'nous-vision-models' : undefined}
 									placeholder="Leave empty to use the main model"
 									class="w-full px-3 py-2 border border-gray-300 dark:border-gray-600 rounded-lg text-sm bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-brand-500 font-mono"
 								/>
+								{#if provider === 'nous'}
+									<datalist id="nous-vision-models">
+										{#each nousModels.filter((m) => m.supports_vision) as m (m.id)}
+											<option value={m.id}>{m.name}</option>
+										{/each}
+									</datalist>
+								{/if}
 							</div>
 						</div>
 					{/if}
