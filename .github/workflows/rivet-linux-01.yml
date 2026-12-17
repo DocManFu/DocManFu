@@ -1,0 +1,32 @@
+# Staged pilot only. Do not replace CI, Docker publish, or CLI release workflows.
+name: Linux runner pilot — DocManFu
+
+on:
+  push:
+    branches: [pilot/rivet-linux-01]
+
+permissions: {}
+
+jobs:
+  runner-isolation-smoke:
+    if: github.actor == 'djedi'
+    name: Read-only runner capability check
+    runs-on: docmanfu-linux-pilot-01
+    timeout-minutes: 10
+    steps:
+      - name: Report non-sensitive runtime facts
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Linux
+          test "$(uname -m)" = x86_64
+          id
+          uname -a
+          df -h / "$RUNNER_TEMP"
+          test ! -e /var/run/docker.sock || stat -c '%a %U:%G %n' /var/run/docker.sock
+      - name: Prove no repository checkout or publish action is present
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -z "${GITHUB_TOKEN:-}"
+          printf '%s\n' 'LINUX_PILOT_OK'
