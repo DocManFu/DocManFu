@@ -1,4 +1,7 @@
 <script lang="ts">
+	import { flip } from 'svelte/animate';
+	import { fade, slide } from 'svelte/transition';
+	import { pop, drop, glide, listFlip, reducible } from '$lib/utils/motion.js';
 	import { jobStore } from '$lib/stores/jobs.js';
 	import JobStatusBadge from './JobStatusBadge.svelte';
 	import JobProgressBar from './JobProgressBar.svelte';
@@ -16,13 +19,18 @@
 </script>
 
 {#if hasJobs}
-	<div class="fixed bottom-4 right-4 z-40 w-80">
+	<div
+		class="fixed bottom-4 right-4 z-40 w-80"
+		in:pop={{ y: 16, scale: 0.98 }}
+		out:drop={{ y: 10, duration: 180 }}
+	>
 		<div class="card shadow-lg overflow-hidden">
 			<div
 				class="flex items-center justify-between px-4 py-3 bg-gray-50 dark:bg-gray-750 border-b border-gray-200 dark:border-gray-700"
 			>
 				<button
-					class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer"
+					class="press flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-300 cursor-pointer rounded"
+					aria-expanded={expanded}
 					onclick={() => (expanded = !expanded)}
 				>
 					<span class="i-lucide-activity"></span>
@@ -30,15 +38,12 @@
 					{#if activeCount > 0}
 						<span class="badge bg-brand-100 text-brand-700">{activeCount} active</span>
 					{/if}
-					<span
-						class="i-lucide-chevron-down text-gray-400 transition-transform {expanded
-							? ''
-							: 'rotate-180'}"
+					<span class="chevron i-lucide-chevron-down text-gray-400 {expanded ? '' : 'rotate-180'}"
 					></span>
 				</button>
 				{#if hasFinished}
 					<button
-						class="text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 px-1 cursor-pointer"
+						class="press text-xs text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 px-1 cursor-pointer rounded"
 						onclick={() => jobStore.clearCompleted()}
 					>
 						Clear
@@ -47,9 +52,17 @@
 			</div>
 
 			{#if expanded}
-				<div class="max-h-60 overflow-y-auto divide-y divide-gray-100 dark:divide-gray-700">
+				<div
+					class="max-h-60 overflow-y-auto divide-y divide-gray-100 dark:divide-gray-700"
+					transition:slide={{ duration: reducible(240), easing: glide }}
+				>
 					{#each $jobStore as job (job.jobId)}
-						<div class="px-4 py-3">
+						<div
+							class="px-4 py-3"
+							animate:flip={listFlip()}
+							in:fade={{ duration: 200 }}
+							out:fade={{ duration: 90 }}
+						>
 							<div class="flex items-center justify-between mb-1">
 								<div class="truncate mr-2">
 									<span class="text-sm text-gray-700 dark:text-gray-300 truncate"
@@ -74,3 +87,11 @@
 		</div>
 	</div>
 {/if}
+
+<style>
+	@media (prefers-reduced-motion: no-preference) {
+		.chevron {
+			transition: transform 380ms var(--ease-spring);
+		}
+	}
+</style>

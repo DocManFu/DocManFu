@@ -11,6 +11,58 @@
 	--font-sans:
 		Manrope, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
 		sans-serif;
+
+	/*
+	 * Motion tokens. Both curves are sampled from a real damped spring that starts
+	 * with some velocity, so they move immediately (half-way in ~9% of the
+	 * duration) and then settle. Mirrored in src/lib/utils/motion.ts.
+	 *   --ease-spring: ~2.5% overshoot, for arrivals and press release
+	 *   --ease-glide:  critically damped, for progress and continuity
+	 */
+	--ease-spring: linear(
+		0,
+		0.105 1.5%,
+		0.258 4%,
+		0.418 7%,
+		0.567 10.5%,
+		0.696 14.4%,
+		0.802 18.5%,
+		0.883 23%,
+		0.942 27.7%,
+		0.982 32.7%,
+		1.006 37.9%,
+		1.019 43.3%,
+		1.025 48.9%,
+		1.025 54.7%,
+		1.022 60.7%,
+		1.019 66.8%,
+		1.014 73.2%,
+		1.011 79.7%,
+		1.007 86.3%,
+		1.005 93.1%,
+		1
+	);
+	--ease-glide: linear(
+		0,
+		0.132 2.1%,
+		0.313 5.4%,
+		0.488 9.6%,
+		0.637 14.4%,
+		0.754 19.6%,
+		0.842 25.3%,
+		0.904 31.4%,
+		0.945 37.9%,
+		0.972 44.7%,
+		0.988 51.8%,
+		0.997 59.2%,
+		1
+	);
+	--ease-exit: cubic-bezier(0.4, 0, 1, 1);
+	--focus-ring: #2f86ee;
+}
+
+:root.dark {
+	--focus-ring: #58a0f5;
 }
 
 body {
@@ -42,9 +94,149 @@ dialog:modal {
 	overscroll-behavior: contain;
 }
 
+/* ---------------------------------------------------------------------------
+ * Native <dialog>: enter with a spring, leave faster than it arrived.
+ * Exit animates where `overlay` + discrete display transitions exist
+ * (Chromium); elsewhere the close is instant and the entry still animates.
+ * ------------------------------------------------------------------------- */
+dialog {
+	opacity: 0;
+	transition-property: opacity, scale, translate, display, overlay;
+	transition-duration: 120ms;
+	transition-timing-function: var(--ease-exit);
+	transition-behavior: allow-discrete;
+
+	@media (prefers-reduced-motion: no-preference) {
+		scale: 0.97;
+		translate: 0 6px;
+	}
+}
+
+dialog[open] {
+	opacity: 1;
+	transition-duration: 160ms, 380ms, 380ms, 380ms, 380ms;
+	transition-timing-function: var(--ease-glide), var(--ease-spring), var(--ease-spring);
+
+	@starting-style {
+		opacity: 0;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		scale: 1;
+		translate: 0 0;
+
+		@starting-style {
+			scale: 0.97;
+			translate: 0 6px;
+		}
+	}
+}
+
 dialog::backdrop {
 	overflow: hidden;
 	overscroll-behavior: contain;
+	background-color: rgba(15, 23, 42, 0);
+	backdrop-filter: blur(0);
+	transition-property: background-color, backdrop-filter, display, overlay;
+	transition-duration: 120ms;
+	transition-timing-function: var(--ease-exit);
+	transition-behavior: allow-discrete;
+}
+
+dialog[open]::backdrop {
 	background-color: rgba(15, 23, 42, 0.55);
 	backdrop-filter: blur(2px);
+	transition-duration: 200ms;
+	transition-timing-function: var(--ease-glide);
+
+	@starting-style {
+		background-color: rgba(15, 23, 42, 0);
+		backdrop-filter: blur(0);
+	}
+}
+
+/* ---------------------------------------------------------------------------
+ * Focus: one themed ring for keyboard users. It settles inward from a looser
+ * offset so the eye catches where focus landed. Elements that draw their own
+ * ring (inputs use `focus:outline-none` + ring) keep theirs.
+ * ------------------------------------------------------------------------- */
+:where(a, button, summary, select, [tabindex]):focus-visible {
+	outline: 2px solid var(--focus-ring);
+	outline-offset: 2px;
+
+	@media (prefers-reduced-motion: no-preference) {
+		animation: focus-ring-in 220ms var(--ease-glide);
+	}
+}
+
+@keyframes focus-ring-in {
+	from {
+		outline-offset: 5px;
+		outline-color: transparent;
+	}
+}
+
+/* ---------------------------------------------------------------------------
+ * Press feedback. Buttons answer instantly on press (90ms) and spring back on
+ * release. Hover color changes stay quick so hover never trails the pointer.
+ * The btn-* shortcuts expand to their own class names, so each is listed.
+ * ------------------------------------------------------------------------- */
+:is(.btn, .btn-primary, .btn-secondary, .btn-danger, .btn-ghost, .btn-icon, .press) {
+	transition-property: color, background-color, border-color, box-shadow, opacity, scale;
+	transition-duration: 120ms, 120ms, 120ms, 150ms, 150ms, 340ms;
+	transition-timing-function: ease-out, ease-out, ease-out, ease-out, ease-out, var(--ease-spring);
+
+	@media (prefers-reduced-motion: no-preference) {
+		&:active:not(:disabled) {
+			scale: 0.96;
+			transition-duration: 120ms, 120ms, 120ms, 150ms, 150ms, 90ms;
+			transition-timing-function: ease-out;
+		}
+	}
+}
+
+/* Wide controls move less, so the press reads the same at any width */
+@media (prefers-reduced-motion: no-preference) {
+	:is(.btn, .btn-primary, .btn-secondary, .btn-danger, .btn-ghost):where(.w-full):active:not(
+			:disabled
+		) {
+		scale: 0.985;
+	}
+}
+
+/* ---------------------------------------------------------------------------
+ * Small, reusable state animations
+ * ------------------------------------------------------------------------- */
+
+/* Loading indicators wait 150ms before fading in, so quick loads never flash */
+.reveal-delayed {
+	animation: fade-in 200ms 150ms var(--ease-glide) both;
+}
+
+@keyframes fade-in {
+	from {
+		opacity: 0;
+	}
+}
+
+/* Spinners keep turning under reduced motion, just slowly */
+@media (prefers-reduced-motion: reduce) {
+	:root .animate-spin {
+		animation-duration: 3s;
+	}
+}
+
+/* Route changes: a brief crossfade, never long enough to feel like waiting */
+::view-transition-old(root),
+::view-transition-new(root) {
+	animation-duration: 140ms;
+	animation-timing-function: ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	::view-transition-group(*),
+	::view-transition-old(*),
+	::view-transition-new(*) {
+		animation: none !important;
+	}
 }

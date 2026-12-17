@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/stores';
-	import { goto } from '$app/navigation';
+	import { goto, onNavigate } from '$app/navigation';
 	import '../app.css';
 	import 'virtual:uno.css';
 	import Navbar from '$lib/components/layout/Navbar.svelte';
@@ -33,6 +33,19 @@
 		if (!authenticated && !isAuthRoute) {
 			goto('/auth/login');
 		}
+	});
+
+	// Crossfade between pages with the View Transitions API. Same-path navigations
+	// (search and filter query updates while typing) are left alone so they stay instant.
+	onNavigate((navigation) => {
+		if (!document.startViewTransition) return;
+		if (navigation.from?.url.pathname === navigation.to?.url.pathname) return;
+		return new Promise((resolve) => {
+			document.startViewTransition(async () => {
+				resolve();
+				await navigation.complete;
+			});
+		});
 	});
 
 	// Init job store only when authenticated

@@ -35,13 +35,13 @@
 
 <a
 	href="/documents/{doc.id}"
-	class="card hover:shadow-md transition-shadow p-4 block no-underline text-inherit
+	class="doc-card card hover:shadow-md hover:border-gray-300 dark:hover:border-gray-600 p-4 block no-underline text-inherit
 		{selected ? 'ring-2 ring-brand-500' : ''}
 		{focused ? 'ring-2 ring-brand-400' : ''}"
 >
 	<div class="flex items-start gap-3">
 		<div
-			class="flex-shrink-0 w-10 h-10 rounded-lg bg-brand-50 dark:bg-brand-900/30 flex items-center justify-center"
+			class="type-tile flex-shrink-0 w-10 h-10 rounded-lg bg-brand-50 dark:bg-brand-900/30 flex items-center justify-center"
 		>
 			<span class="{typeIcon} text-brand-600 dark:text-brand-400"></span>
 		</div>
@@ -72,3 +72,28 @@
 		</div>
 	</div>
 </a>
+
+<style>
+	.doc-card {
+		transition:
+			box-shadow 180ms ease-out,
+			border-color 180ms ease-out,
+			scale 340ms var(--ease-spring);
+	}
+
+	.type-tile {
+		transition: scale 200ms ease-out;
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		.doc-card:hover .type-tile {
+			scale: 1.04;
+		}
+
+		.doc-card:active {
+			scale: 0.99;
+			transition-duration: 180ms, 180ms, 90ms;
+			transition-timing-function: ease-out;
+		}
+	}
+</style>

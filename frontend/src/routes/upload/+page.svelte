@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { flip } from 'svelte/animate';
+	import { pop, drop, listFlip } from '$lib/utils/motion.js';
 	import DropZone from '$lib/components/upload/DropZone.svelte';
 	import UploadProgress from '$lib/components/upload/UploadProgress.svelte';
 	import { uploadDocument } from '$lib/api/documents.js';
@@ -12,6 +14,8 @@
 		progress: number;
 		error: string | null;
 		jobId: string | null;
+		/** Position within the batch it was added in, for the entrance stagger */
+		batchIndex: number;
 	}
 
 	let uploads = $state<UploadItem[]>([]);
@@ -20,13 +24,14 @@
 
 	async function handleFiles(files: File[]) {
 		const startIndex = uploads.length;
-		const newItems: UploadItem[] = files.map((file) => ({
+		const newItems: UploadItem[] = files.map((file, batchIndex) => ({
 			id: nextId++,
 			file,
 			status: 'uploading' as const,
 			progress: 0,
 			error: null,
 			jobId: null,
+			batchIndex,
 		}));
 
 		uploads = [...uploads, ...newItems];
@@ -86,12 +91,19 @@
 			</div>
 			<div class="space-y-3">
 				{#each uploads as item (item.id)}
-					<UploadProgress
-						fileName={item.file.name}
-						status={item.status}
-						progress={item.progress}
-						error={item.error}
-					/>
+					<!-- New uploads rise in as a list (stagger capped at 200ms); |global so the first batch animates as the list appears -->
+					<div
+						animate:flip={listFlip()}
+						in:pop|global={{ y: 10, scale: 0.98, delay: Math.min(item.batchIndex * 40, 200) }}
+						out:drop={{ duration: 90 }}
+					>
+						<UploadProgress
+							fileName={item.file.name}
+							status={item.status}
+							progress={item.progress}
+							error={item.error}
+						/>
+					</div>
 				{/each}
 			</div>
 		</div>

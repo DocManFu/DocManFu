@@ -6,6 +6,7 @@
 	import { theme } from '$lib/stores/theme.js';
 	import { auth, currentUser, isAdmin } from '$lib/stores/auth.js';
 	import { commandPaletteOpen } from '$lib/stores/search.js';
+	import { pop, swap } from '$lib/utils/motion.js';
 
 	const navLinks = [
 		{ href: '/documents', label: 'Documents', icon: 'i-lucide-files' },
@@ -59,7 +60,7 @@
 				{#each navLinks as link}
 					<a
 						href={link.href}
-						class="flex items-center gap-2 px-1.5 sm:px-3 py-2 rounded-lg text-sm font-medium no-underline transition-colors
+						class="press flex items-center gap-2 px-1.5 sm:px-3 py-2 rounded-lg text-sm font-medium no-underline
 							{isActive(link.href, $page.url.pathname)
 							? 'bg-brand-50 text-brand-700 dark:bg-brand-900/30 dark:text-brand-400'
 							: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200'}"
@@ -71,7 +72,12 @@
 								class="inline-flex min-w-5 h-5 items-center justify-center rounded-full bg-amber-100 px-1 text-xs font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
 								aria-label={`${unpaidBillCount} unpaid bills`}
 							>
-								{unpaidBillCount}
+								<!-- The count springs when it changes, e.g. after marking a bill paid -->
+								{#key unpaidBillCount}
+									<span class="inline-block" in:pop={{ scale: 0.6, duration: 420 }}
+										>{unpaidBillCount}</span
+									>
+								{/key}
 							</span>
 						{/if}
 					</a>
@@ -80,7 +86,7 @@
 				{#if $isAdmin}
 					<a
 						href="/admin/users"
-						class="flex items-center gap-2 px-1.5 sm:px-3 py-2 rounded-lg text-sm font-medium no-underline transition-colors
+						class="press flex items-center gap-2 px-1.5 sm:px-3 py-2 rounded-lg text-sm font-medium no-underline
 							{isActive('/admin', $page.url.pathname)
 							? 'bg-brand-50 text-brand-700 dark:bg-brand-900/30 dark:text-brand-400'
 							: 'text-gray-600 hover:bg-gray-100 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200'}"
@@ -95,7 +101,7 @@
 				<button
 					id="global-search"
 					type="button"
-					class="ml-1 sm:ml-2 flex items-center gap-2 px-2.5 py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg text-sm text-gray-500 dark:text-gray-400 hover:border-brand-400 hover:text-gray-700 dark:hover:text-gray-200 bg-white dark:bg-gray-800 cursor-pointer transition-colors"
+					class="ml-1 sm:ml-2 flex items-center gap-2 px-2.5 py-1.5 border border-gray-300 dark:border-gray-600 rounded-lg text-sm text-gray-500 dark:text-gray-400 hover:border-brand-400 hover:text-gray-700 dark:hover:text-gray-200 bg-white dark:bg-gray-800 cursor-pointer press"
 					title="Quick search (⌘K or /)"
 					aria-label="Open quick search"
 					onclick={() => commandPaletteOpen.open()}
@@ -110,11 +116,10 @@
 
 				<!-- Dark mode toggle -->
 				<button class="btn-icon ml-1" title="Toggle dark mode" onclick={() => theme.toggle()}>
-					{#if $theme === 'dark'}
-						<span class="i-lucide-sun"></span>
-					{:else}
-						<span class="i-lucide-moon"></span>
-					{/if}
+					{#key $theme}
+						<span class="block {$theme === 'dark' ? 'i-lucide-sun' : 'i-lucide-moon'}" in:swap
+						></span>
+					{/key}
 				</button>
 
 				<!-- User menu -->

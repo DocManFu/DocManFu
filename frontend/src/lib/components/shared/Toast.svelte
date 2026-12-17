@@ -25,6 +25,23 @@
 <div
 	class="flex items-center gap-2 px-4 py-3 rounded-lg border shadow-lg text-sm {colors[toast.type]}"
 >
-	<span class={icons[toast.type]}></span>
+	<span class={icons[toast.type]} class:toast-icon-success={toast.type === 'success'}></span>
 	<span>{toast.message}</span>
 </div>
+
+<style>
+	/* The check lands just after the toast arrives: the moment that says "done" */
+	@media (prefers-reduced-motion: no-preference) {
+		.toast-icon-success {
+			animation: check-in 420ms 70ms var(--ease-spring) both;
+		}
+	}
+
+	@keyframes check-in {
+		from {
+			scale: 0.4;
+			rotate: -25deg;
+			opacity: 0;
+		}
+	}
+</style>

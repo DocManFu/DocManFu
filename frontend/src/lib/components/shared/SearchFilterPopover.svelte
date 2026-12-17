@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { formatDocumentType } from '$lib/utils/format.js';
+	import { pop, drop } from '$lib/utils/motion.js';
 	import { DOCUMENT_TYPES, formatTerm } from '$lib/utils/searchQuery.js';
 
 	interface Props {
@@ -117,8 +118,10 @@
 {#if open}
 	<form
 		onsubmit={handleSubmit}
-		class="card p-4 shadow-lg border border-gray-200 dark:border-gray-700 space-y-4 text-sm"
+		class="card p-4 shadow-lg border border-gray-200 dark:border-gray-700 space-y-4 text-sm origin-top"
 		aria-label="Visual filter builder"
+		in:pop={{ y: -6, scale: 0.98 }}
+		out:drop={{ y: -4, duration: 120 }}
 	>
 		<div class="flex items-center justify-between">
 			<h2 class="text-sm font-semibold text-gray-900 dark:text-gray-100 flex items-center gap-1.5">

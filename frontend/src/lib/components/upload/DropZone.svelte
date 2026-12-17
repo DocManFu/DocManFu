@@ -53,9 +53,9 @@
 <!-- svelte-ignore a11y_no_static_element_interactions -->
 <!-- svelte-ignore a11y_click_events_have_key_events -->
 <div
-	class="border-2 border-dashed rounded-xl p-12 text-center transition-colors
+	class="dropzone border-2 border-dashed rounded-xl p-12 text-center
 		{dragging
-		? 'border-brand-400 bg-brand-50 dark:bg-brand-900/20'
+		? 'is-dragging border-brand-400 bg-brand-50 dark:bg-brand-900/20'
 		: 'border-gray-300 dark:border-gray-600 hover:border-gray-400 dark:hover:border-gray-500'}
 		{disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}"
 	role="button"
@@ -67,7 +67,7 @@
 	onkeydown={(e) => (e.key === 'Enter' || e.key === ' ') && !disabled && fileInput.click()}
 >
 	<span
-		class="i-lucide-upload-cloud text-4xl {dragging
+		class="dropzone-icon i-lucide-upload-cloud text-4xl {dragging
 			? 'text-brand-500'
 			: 'text-gray-400'} mb-3 block mx-auto"
 	></span>
@@ -87,3 +87,29 @@
 	bind:this={fileInput}
 	onchange={handleFileSelect}
 />
+
+<style>
+	.dropzone {
+		transition:
+			border-color 150ms ease-out,
+			background-color 150ms ease-out;
+	}
+
+	.dropzone-icon {
+		transition:
+			color 150ms ease-out,
+			translate 420ms var(--ease-spring),
+			scale 420ms var(--ease-spring);
+	}
+
+	@media (prefers-reduced-motion: no-preference) {
+		.dropzone:hover .dropzone-icon {
+			translate: 0 -3px;
+		}
+
+		.dropzone.is-dragging .dropzone-icon {
+			translate: 0 -6px;
+			scale: 1.08;
+		}
+	}
+</style>

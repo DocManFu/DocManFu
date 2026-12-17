@@ -386,4 +386,9 @@
 		display: flex;
 		flex-direction: column;
 	}
+
+	/* Drops in from the top, where it is anchored */
+	dialog.cmd-dialog {
+		transform-origin: top center;
+	}
 </style>

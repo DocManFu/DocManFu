@@ -13,7 +13,7 @@
 	class="flex items-center border border-gray-200 dark:border-gray-700 rounded-lg overflow-hidden"
 >
 	<button
-		class="p-1.5 transition-colors {value === 'grid'
+		class="press p-1.5 {value === 'grid'
 			? 'bg-brand-100 dark:bg-brand-900/40 text-brand-700 dark:text-brand-300'
 			: 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}"
 		onclick={() => onchange('grid')}
@@ -23,7 +23,7 @@
 		<span class="i-lucide-layout-grid text-base"></span>
 	</button>
 	<button
-		class="p-1.5 transition-colors {value === 'list'
+		class="press p-1.5 {value === 'list'
 			? 'bg-brand-100 dark:bg-brand-900/40 text-brand-700 dark:text-brand-300'
 			: 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}"
 		onclick={() => onchange('list')}

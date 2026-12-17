@@ -3,6 +3,7 @@
 	import { listTags } from '$lib/api/tags.js';
 	import type { TagWithCount } from '$lib/types/index.js';
 	import TagBadge from './TagBadge.svelte';
+	import { pop, drop } from '$lib/utils/motion.js';
 
 	interface Props {
 		selected: string[];
@@ -114,8 +115,10 @@
 	{#if open && filtered.length > 0}
 		<ul
 			id="tag-autocomplete-list"
-			class="absolute z-50 mt-1 w-full max-h-48 overflow-auto bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-lg"
+			class="absolute z-50 mt-1 w-full max-h-48 overflow-auto origin-top bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-lg"
 			role="listbox"
+			in:pop={{ y: -4, scale: 0.98, duration: 300 }}
+			out:drop={{ duration: 100 }}
 		>
 			{#each filtered as tag, i (tag.id)}
 				<li

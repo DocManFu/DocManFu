@@ -35,7 +35,7 @@
 
 <a
 	href="/documents/{doc.id}"
-	class="flex items-center gap-3 px-4 py-2.5 no-underline text-inherit hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors
+	class="flex items-center gap-3 px-4 py-2.5 no-underline text-inherit hover:bg-gray-50 dark:hover:bg-gray-800/50 transition-colors duration-150
 		{selected ? 'bg-brand-50 dark:bg-brand-900/20' : ''}
 		{focused ? 'bg-brand-50/50 dark:bg-brand-900/10 ring-1 ring-inset ring-brand-400' : ''}"
 >

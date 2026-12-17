@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { pop } from '$lib/utils/motion.js';
+
 	interface Props {
 		status: 'pending' | 'processing' | 'completed' | 'failed';
 	}
@@ -20,7 +22,12 @@
 	};
 </script>
 
-<span class="badge {styles[status]}">
-	<span class="{icons[status]} mr-1 text-xs"></span>
+<span class="badge transition-colors duration-200 ease-out {styles[status]}">
+	<!-- Keyed so the icon springs in only when the status changes, not on first render -->
+	{#key status}
+		<span class="inline-flex mr-1" in:pop={{ scale: 0.5, duration: 420 }}>
+			<span class="{icons[status]} text-xs"></span>
+		</span>
+	{/key}
 	{status}
 </span>

@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { fade } from 'svelte/transition';
+	import { pop, drop } from '$lib/utils/motion.js';
 	import { showShortcutsHelp } from '$lib/stores/shortcuts.js';
 
 	const shortcuts = [
@@ -26,9 +28,15 @@
 			class="absolute inset-0 bg-black/40"
 			role="presentation"
 			onclick={() => showShortcutsHelp.set(false)}
+			in:fade={{ duration: 180 }}
+			out:fade={{ duration: 120 }}
 		></div>
 
-		<div class="relative bg-white dark:bg-gray-800 rounded-xl shadow-xl p-6 max-w-md w-full mx-4">
+		<div
+			class="relative bg-white dark:bg-gray-800 rounded-xl shadow-xl p-6 max-w-md w-full mx-4"
+			in:pop={{ y: 6, scale: 0.97 }}
+			out:drop={{ y: 4 }}
+		>
 			<div class="flex items-center justify-between mb-4">
 				<h3 class="text-lg font-semibold text-gray-900 dark:text-gray-100">Keyboard Shortcuts</h3>
 				<button

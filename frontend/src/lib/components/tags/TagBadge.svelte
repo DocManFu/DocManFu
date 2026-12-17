@@ -17,7 +17,7 @@
 	{tag.name}
 	{#if removable && onremove}
 		<button
-			class="hover:opacity-70 cursor-pointer ml-0.5"
+			class="press rounded-full hover:opacity-70 cursor-pointer ml-0.5"
 			aria-label="Remove tag {tag.name}"
 			onclick={onremove}
 		>

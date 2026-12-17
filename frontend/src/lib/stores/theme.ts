@@ -25,11 +25,16 @@ function createThemeStore() {
 	return {
 		subscribe,
 		toggle() {
-			update((current) => {
-				const next = current === 'light' ? 'dark' : 'light';
-				apply(next);
-				return next;
-			});
+			const flip = () =>
+				update((current) => {
+					const next = current === 'light' ? 'dark' : 'light';
+					apply(next);
+					return next;
+				});
+			// Crossfade the whole page between themes instead of snapping every color at once
+			const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+			if (!document.startViewTransition || reduce) flip();
+			else document.startViewTransition(flip);
 		},
 	};
 }
