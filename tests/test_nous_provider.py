@@ -148,6 +148,20 @@ def test_rejection_is_raised_when_no_limit_works(fake_openai):
         ai_provider.analyze_document("text", "a.pdf", CONFIG)
 
 
+def test_unavailable_model_fails_without_retrying(fake_openai):
+    # ValueError marks the job failed at once; anything else is retried
+    fake_openai.replies = [
+        openai.NotFoundError(
+            "Couldn't find that, sorry.",
+            response=httpx.Response(404, request=httpx.Request("POST", "http://x")),
+            body=None,
+        )
+    ]
+    with pytest.raises(ValueError, match="vendor/any-model.*Choose another model"):
+        ai_provider.analyze_document("text", "a.pdf", CONFIG)
+    assert len(fake_openai.calls) == 1
+
+
 def test_empty_reply_is_a_clear_error(fake_openai):
     fake_openai.replies = [_response(None, "length")]
     with pytest.raises(RuntimeError, match="returned no text.*length"):

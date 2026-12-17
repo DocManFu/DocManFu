@@ -46,7 +46,7 @@
 	let deleting = $state(false);
 
 	// Reprocess state
-	let reprocessing = $state(false);
+	let reprocessing = $state<'all' | 'ai' | null>(null);
 
 	// Bill state
 	let updatingBill = $state(false);
@@ -208,11 +208,11 @@
 		}
 	}
 
-	async function handleReprocess() {
+	async function handleReprocess(aiOnly = false) {
 		if (!doc) return;
-		reprocessing = true;
+		reprocessing = aiOnly ? 'ai' : 'all';
 		try {
-			const res = await reprocessDocument(doc.id);
+			const res = await reprocessDocument(doc.id, aiOnly);
 			for (const job of res.jobs) {
 				jobStore.track(job.job_id, doc.id, displayName);
 			}
@@ -220,7 +220,7 @@
 		} catch (e) {
 			toasts.error(e instanceof Error ? e.message : 'Failed to reprocess');
 		} finally {
-			reprocessing = false;
+			reprocessing = null;
 		}
 	}
 
@@ -460,10 +460,30 @@
 				>
 					<span class="i-lucide-download mr-1"></span>Download
 				</button>
-				<button class="btn-secondary btn-sm" onclick={handleReprocess} disabled={reprocessing}>
-					<span class="i-lucide-refresh-cw mr-1 {reprocessing ? 'animate-spin' : ''}"></span>
+				<button
+					type="button"
+					class="btn-secondary btn-sm"
+					onclick={() => handleReprocess()}
+					disabled={reprocessing !== null}
+					title="Run OCR again, then AI analysis"
+				>
+					<span class="i-lucide-refresh-cw mr-1 {reprocessing === 'all' ? 'animate-spin' : ''}"
+					></span>
 					Reprocess
 				</button>
+				{#if doc.processed_date || doc.content_text}
+					<button
+						type="button"
+						class="btn-secondary btn-sm"
+						onclick={() => handleReprocess(true)}
+						disabled={reprocessing !== null}
+						title="Keep the OCR text and run only AI analysis again"
+					>
+						<span class="i-lucide-sparkles mr-1 {reprocessing === 'ai' ? 'animate-pulse' : ''}"
+						></span>
+						Reprocess AI
+					</button>
+				{/if}
 				<button class="btn-danger btn-sm" onclick={() => (showDeleteDialog = true)}>
 					<span class="i-lucide-trash-2 mr-1"></span>Delete
 				</button>
